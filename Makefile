@@ -11,6 +11,7 @@ PACKAGE_DIR := build/package
 DUMMY_PC_PATH := $(shell pwd)/build/pkgconfig
 ENABLE_PROJECTM := ON
 REVISION = 1
+UPDATE_TARGET = HaikuSuperMusicThingyUpdateHelper
 
 # Forced dependencies
 ifeq ($(ENABLE_PROJECTM), ON)
@@ -114,7 +115,7 @@ build_tray_lib:
 	mimeset -f $(TRAY_LIB_NAME)
 
 
-package: all
+package: all $(UPDATE_TARGET)
 	@[ -n "$(PACKAGE_DIR)" ] || { echo "PACKAGE_DIR is undefined"; exit 1; }
 	rm -rf "./$(PACKAGE_DIR)"
 	mkdir -p $(PACKAGE_DIR)
@@ -147,12 +148,22 @@ endif
 	xres -o $(NAME) $(NAME).rsrc
 	mimeset -f $(NAME)
 	cp $(NAME) $(PACKAGE_DIR)/apps/
+	mkdir -p $(PACKAGE_DIR)/data/$(NAME)
+	cp $(UPDATE_TARGET) $(PACKAGE_DIR)/data/$(NAME)/$(UPDATE_TARGET)
 	ln -s /system/apps/$(NAME) $(PACKAGE_DIR)/bin/$(NAME)
 	ln -s /system/apps/$(NAME) $(PACKAGE_DIR)/data/deskbar/menu/Applications/$(NAME)
 	package create -C $(PACKAGE_DIR) $(NAME)-$(VERSION)-$(REVISION)-$(ARCH).hpkg
 
+# The download window for a newer version (started by the app a few seconds after it opens)
+$(UPDATE_TARGET): update_helper.cpp update_helper.rdef
+	$(CXX) -std=c++17 -O2 -Wall -I/boot/system/develop/headers/private/interface \
+		-I/boot/system/develop/headers/private/shared -o $(UPDATE_TARGET) update_helper.cpp $(LIB_PATH) -lbe -lshared -lcurl
+	rc -o update_helper.rsrc update_helper.rdef
+	xres -o $(UPDATE_TARGET) update_helper.rsrc
+	mimeset -f $(UPDATE_TARGET)
+
 clean:
-	rm -f $(NAME) *.rsrc *.hpkg *.version.rdef
+	rm -f $(NAME) $(UPDATE_TARGET) *.rsrc *.hpkg *.version.rdef
 	rm -rf build
 	
 #----------------------------------------------------------	
