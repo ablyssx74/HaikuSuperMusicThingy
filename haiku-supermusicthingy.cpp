@@ -448,8 +448,8 @@ static int32 BackgroundUpdateChecker(void* data) {
         }
 
         // Flatten values down into integers for math checks
-        int32 currentFlattened = (curMajor * 10000) + (curMinor * 100) + curRevision;
-        int32 remoteFlattened  = (remMajor * 10000) + (remMinor * 100) + remRevision;
+        int32 currentFlattened = (curMajor * 1000000) + (curMinor * 1000) + curRevision;
+        int32 remoteFlattened  = (remMajor * 1000000) + (remMinor * 1000) + remRevision;
 
         if (cfg.debugEnable) {
             printf("[DEBUG_UPDATE] Calculated values for math match -> Local: %d | Remote: %d\n", 
