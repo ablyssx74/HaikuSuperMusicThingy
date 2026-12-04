@@ -7,9 +7,12 @@
 #include <QDBusConnection>
 #include <QDBusMessage>
 #include <QDBusPendingCallWatcher>
+#include <QCoreApplication>
 #include <QDesktopServices>
+#include <QFileInfo>
 #include <QMessageBox>
 #include <QNetworkReply>
+#include <QProcess>
 #include <QPushButton>
 #include <QRegularExpression>
 #include <QTimer>
@@ -31,6 +34,25 @@ int flattenVersion(const QString& s)
     if (!m.hasMatch())
         return 0;
     return m.captured(1).toInt() * 1000000 + m.captured(2).toInt() * 1000 + m.captured(3).toInt();
+}
+
+// The update window (update_window.cpp, a program of its own): what changed, the download with its checksum, the install.
+// It sits beside the program in a build folder, in ../lib/haikusupermusicthingy once installed. False when it is not there.
+bool startUpdateWindow(const QString& remote)
+{
+    static const QRegularExpression number(R"(\d+\.\d+\.\d+)");
+    const QString version = number.match(remote).captured(0);
+    if (version.isEmpty())
+        return false;
+    const QString here = QCoreApplication::applicationDirPath();
+    for (const QString& program : {here + "/haikusupermusicthingy-update", here + "/../lib/haikusupermusicthingy/haikusupermusicthingy-update"}) {
+        if (!QFileInfo(program).isExecutable())
+            continue;
+        return QProcess::startDetached(program, {"--name", "HaikuSuperMusicThingy", "--repo", "ablyssx74/HaikuSuperMusicThingy",
+            "--package", "haikusupermusicthingy", "--tag", "v" + version, "--version", version,
+            "--running", APP_VERSION, "--pid", QString::number(QCoreApplication::applicationPid())});
+    }
+    return false;
 }
 } // namespace
 
@@ -59,8 +81,10 @@ void UpdateChecker::check()
             return;
         }
         if (flattenVersion(remote) > flattenVersion(APP_VERSION))
-            notifyUpdate(remote);
-        else
+        {
+            if (!startUpdateWindow(remote))
+                notifyUpdate(remote);
+        } else
             fprintf(stderr, "[UPDATE] Up to date (v%s)\n", APP_VERSION);
     });
 }

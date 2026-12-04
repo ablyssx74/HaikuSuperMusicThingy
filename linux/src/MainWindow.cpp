@@ -385,10 +385,7 @@ void MainWindow::buildTrayIcon()
     });
 
     QAction* quitAction = m_trayMenu->addAction(tr("Quit"));
-    connect(quitAction, &QAction::triggered, this, [this]() {
-        m_quitting = true;
-        close();
-    });
+    connect(quitAction, &QAction::triggered, this, &MainWindow::quitApplication);
 
     m_trayIcon = new QSystemTrayIcon(this);
     // (the program's own icon, not the style's speaker: the tray also has the system's volume icon, and the two looked alike)
@@ -726,6 +723,13 @@ void MainWindow::showNotification(const QString& title, const QString& body)
 {
     if (m_trayIcon->isVisible())
         m_trayIcon->showMessage(title, body, QSystemTrayIcon::Information, 4000);
+}
+
+void MainWindow::quitApplication()
+{
+    m_quitting = true;
+    close();
+    qApp->quit();
 }
 
 void MainWindow::closeEvent(QCloseEvent* event)

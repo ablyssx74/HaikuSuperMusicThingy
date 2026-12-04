@@ -41,6 +41,8 @@ public:
     explicit MainWindow(QWidget* parent = nullptr);
     ~MainWindow() override;
 
+    void quitApplication();     // as the tray menu's "Quit": past the tray, settings saved
+
 protected:
     void closeEvent(QCloseEvent* event) override;
 

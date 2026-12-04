@@ -51,9 +51,14 @@ target_link_libraries(${APP_TARGET} PRIVATE
 
 target_compile_definitions(${APP_TARGET} PRIVATE APP_VERSION="${APP_VERSION}")
 
+# The update window, a program of its own (it replaces the package the player is from).
+add_executable(${APP_TARGET}-update src/update_window.cpp)
+target_link_libraries(${APP_TARGET}-update PRIVATE Qt6::Widgets Qt6::Network)
+
 include(GNUInstallDirs)
 
 install(TARGETS ${APP_TARGET} RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(TARGETS ${APP_TARGET}-update RUNTIME DESTINATION lib/${APP_TARGET})
 install(FILES resources/haikusupermusicthingy.desktop
         DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
 install(FILES resources/icon.svg
