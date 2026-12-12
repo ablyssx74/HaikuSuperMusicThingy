@@ -24,6 +24,8 @@
 #include <Messenger.h>
 #include <String.h>
 
+#include "tray_light_icon.h"
+
 enum {
     kMsgActivateApp = 'atry',
     kMsgShuffle     = 'shuf',
@@ -61,6 +63,7 @@ public:
     virtual void AttachedToWindow() {
         BView::AttachedToWindow();
         _UpdateBackgroundColor();
+        _LoadIcon();        // (the icon depends on the tray's color, which is only known now)
         SetToolTip("SuperMusicThingy");
         BMessage tick(kTipTick);
         fTipRunner = new BMessageRunner(BMessenger(this), &tick, 2000000);
@@ -218,6 +221,11 @@ private:
     BMessageRunner* fTipRunner;
     BString fTip;
 
+    bool _TrayIsDark() const {
+        const rgb_color color = ViewColor();
+        return (color.red * 299 + color.green * 587 + color.blue * 114) / 1000 < 110;
+    }
+
     void _UpdateBackgroundColor() {
         if (Parent()) {
             SetViewColor(Parent()->ViewColor());
@@ -240,6 +248,12 @@ private:
         if (size < 16.0f) size = 16.0f;
 
         fIcon = new BBitmap(BRect(0, 0, size - 1, size - 1), B_RGBA32);
+
+        // The app's own icon is dark grey with a black outline: on a dark tray (SnakeTracker's Deskbar, a dark theme) it is
+        // nearly invisible. Its light variant is drawn there.
+        if (_TrayIsDark()
+                && BIconUtils::GetVectorIcon(kLightIcon, sizeof(kLightIcon), fIcon) == B_OK)
+            return;
 
         entry_ref ref;
         if (be_roster->FindApp(kMainAppSignature, &ref) != B_OK)

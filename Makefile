@@ -110,7 +110,10 @@ build_tray_lib:
 	$(TRAY_CXX) -O2 -Wall -Wno-multichar $(TRAY_LIB_SRC) -o $(TRAY_LIB_NAME) \
 		-I/boot/system/develop/headers \
 		-L/boot/system/lib -lbe -lroot
-	rc -o $(TRAY_LIB_NAME).rsrc $(TRAY_LIB_RDEF)
+	@# (the app's own vector icon goes into the helper too, with the light one in its rdef: hDesktop draws a tray item sharp by
+	@# finding the vector icon that gives its small picture in the resources of the Deskbar's add-ons)
+	( cat $(TRAY_LIB_RDEF); echo; sed -n '/^resource vector_icon/,$$p' $(NAME).rdef ) > $(TRAY_LIB_NAME).version.rdef
+	rc -o $(TRAY_LIB_NAME).rsrc $(TRAY_LIB_NAME).version.rdef
 	xres -o $(TRAY_LIB_NAME) $(TRAY_LIB_NAME).rsrc
 	mimeset -f $(TRAY_LIB_NAME)
 
