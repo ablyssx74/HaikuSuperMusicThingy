@@ -4,7 +4,7 @@
 set -e
 cd "$(dirname "$0")"
 : "${PROJECTM:=$HOME/projectm}"
-ver=$(tr -d 'v \r\n' < VERSION)-3
+ver=$(tr -d 'v \r\n' < VERSION)-4
 vos=$(dpkg-query -W -f='${Version}' vos)
 data=/system/data/HaikuSuperMusicThingy
 root=$(mktemp -d)
@@ -26,6 +26,9 @@ resattr -O -o /system/apps/HaikuSuperMusicThingy /system/apps/HaikuSuperMusicThi
 mimeset -f /system/apps/HaikuSuperMusicThingy || true
 END
 chmod 755 "$root/DEBIAN/postinst"
+# the entry in the Deskbar's Applications menu
+mkdir -p "$root/system/data/deskbar/menu/Applications"
+ln -s /system/apps/HaikuSuperMusicThingy "$root/system/data/deskbar/menu/Applications/HaikuSuperMusicThingy"
 cat > "$root/DEBIAN/control" <<EOC
 Package: haikusupermusicthingy
 Version: $ver
