@@ -26,12 +26,15 @@
 #include <ListView.h>
 #include <MenuField.h>
 #include <MenuItem.h>
+#include <Mime.h>
 #include <PopUpMenu.h>
 #include <Region.h>
 #include <Screen.h>
+#ifndef HSMT_VITRUVIAN   // (Vitruvian has no Media Kit)
 #include <MediaRoster.h>
 #include <MediaNode.h>
 #include <ParameterWeb.h>
+#endif
 #include <Shape.h>
 #include <Slider.h>
 #include <StringList.h>
@@ -104,12 +107,21 @@
 
 
 
+#ifdef HSMT_VITRUVIAN
+#define HSMT_SYSTEM_NAME " (Vitruvian)"
+#define HSMT_LOOPBACK_LABEL "Visuals follow the music (listen to the speakers)"
+#else
+#define HSMT_SYSTEM_NAME " (Haiku OS)"
+#define HSMT_LOOPBACK_LABEL "Visuals follow the music (set the input to the speakers)"
+#define HSMT_LADSPA_DIR "/boot/home/config/non-packaged/lib/ladspa"
+#endif
+
 namespace AppInfo {
     // (the version comes from the VERSION file: the Makefile passes it in)
 #ifndef APP_LOCAL_VERSION
 #error "APP_LOCAL_VERSION is not set: build with the Makefile, which takes it from the VERSION file"
 #endif
-    static const char* const VERSION_STRING = "Version v" APP_LOCAL_VERSION " (Haiku OS)";
+    static const char* const VERSION_STRING = "Version v" APP_LOCAL_VERSION HSMT_SYSTEM_NAME;
 }
 
 // Forward declaration signature for update worker thread
@@ -125,6 +137,9 @@ const std::string BASE_URL = "https://somafm.com/";
 #include <OS.h>
 #include <AL/al.h>
 #include <AL/alc.h>
+#ifdef HSMT_VITRUVIAN
+#include "vitruvian/hsmt_vos.h"
+#endif
 
 // Milkdrop auto-shuffle timer
 const uint32_t PRESET_DURATION = 30000;  // 30 Sec
@@ -220,7 +235,11 @@ struct Config {
     bool autoShuffleVisuals = false;
     bool showSpectrumVisuals = true;
     bool autoVsync = false;
+#ifdef HSMT_VITRUVIAN
+    bool autoLoopbackInput = true;
+#else
     bool autoLoopbackInput = false;
+#endif
     bool ladspaEnabled = false;
     bool shuffleFavsOnly = false;
     bool compactMode = false;
@@ -312,7 +331,11 @@ void load_config() {
 #endif
     cfg.autoShuffleVisuals = false;
     cfg.autoVsync = false;
+#ifdef HSMT_VITRUVIAN
+    cfg.autoLoopbackInput = true;
+#else
     cfg.autoLoopbackInput = false;
+#endif
     cfg.ladspaEnabled = false;
     cfg.showVisuals = false;   
     cfg.showSpectrumVisuals = true;   
@@ -622,7 +645,11 @@ void ensure_config_dir() {
             BDirectory destDir;
             // Create the local presets_stock folder if it doesn't exist yet
             if (destDir.CreateDirectory(destPath.Path(), &destDir) == B_OK) {
+                #ifdef HSMT_VITRUVIAN
+                const char* targetPath = HSMT_DATA_DIR "/milkdrops/presets_stock";
+#else
                 const char* targetPath = "/boot/system/data/HaikuSuperMusicThingy/milkdrops/presets_stock";
+#endif
                 BDirectory sourceDir(targetPath);
                 
                 if (sourceDir.InitCheck() == B_OK) {
@@ -1040,10 +1067,32 @@ void SuperMusicWindow::PopulateStationList() {
     }
 }
 
-class FavListView : public BListView {
+#ifdef HSMT_VITRUVIAN
+// Vitruvian's BListView times a double click against system_time(), which its events' "when" does not count in, so it never
+// sees one. The events' click count is right.
+class AppListView : public BListView {
+public:
+    AppListView(const char* name) : BListView(name) {}
+
+    virtual void MouseDown(BPoint where) override {
+        BMessage* msg = Window()->CurrentMessage();
+        int32 index = IndexOf(where);
+        if (msg->GetInt32("clicks", 1) == 2 && (msg->GetInt32("buttons", 0) & B_PRIMARY_MOUSE_BUTTON) != 0
+                && index >= 0 && index == CurrentSelection()) {
+            Invoke();
+            return;
+        }
+        BListView::MouseDown(where);
+    }
+};
+#else
+typedef BListView AppListView;
+#endif
+
+class FavListView : public AppListView {
 public:
     FavListView(const char* name) 
-        : BListView(name) {} 
+        : AppListView(name) {} 
 
     virtual void MouseDown(BPoint where) override {
         BMessage* msg = Window()->CurrentMessage();
@@ -1063,7 +1112,7 @@ public:
             BPoint screenPoint = ConvertToScreen(where);
             menu->Go(screenPoint, true, true, true);
         } else {
-            BListView::MouseDown(where);
+            AppListView::MouseDown(where);
         }
     }
 };
@@ -6250,7 +6299,9 @@ void SuperMusicWindow::ApplyTheme() {
 void init_mpv() {
         mpv = mpv_create();
         if (!mpv) exit(1);
+#ifndef HSMT_VITRUVIAN   // (mpv picks PipeWire there by itself)
         mpv_set_option_string(mpv, "ao", "openal");
+#endif
         mpv_set_option_string(mpv, "input-default-bindings", "yes");
         mpv_set_option_string(mpv, "terminal", "no");
         if (mpv_initialize(mpv) < 0) exit(1);
@@ -6635,6 +6686,9 @@ void load_random_preset(projectm_handle pm) {
 // card's input node listen to the front speaker output (what Media Preferences
 // calls Input 1 = "Front"), so the visuals follow the music without the user
 // setting it by hand. Returns true when the input is (now) the loopback.
+#ifdef HSMT_VITRUVIAN
+static bool SelectLoopbackInput() { return true; }   // the capture device is picked when it is opened
+#else
 static bool SelectLoopbackInput()
 {
     BMediaRoster* roster = BMediaRoster::Roster();
@@ -6666,6 +6720,8 @@ static bool SelectLoopbackInput()
     delete web;
     return ok;
 }
+
+#endif
 
 #ifdef USE_PROJECTM
 void init_visuals() {
@@ -7524,7 +7580,18 @@ void SuperMusicWindow::UpdateTrayState(bool enabled, bool hideWindow) {
         if (!deskbar.HasItem(trayItemName)) {
             status_t err = B_ERROR;
 
-			#ifndef IS_HAIKU_32BIT
+			#ifdef HSMT_VITRUVIAN
+            // the Deskbar cannot load a program there: the tray icon is its own add-on
+            entry_ref addonRef;
+            if (get_ref_for_path(HSMT_DATA_DIR "/SuperMusicTray.so", &addonRef) == B_OK) {
+                // the Deskbar finds the add-on again by its signature, and a library is never registered by running it
+                BMimeType type("application/x-vnd.SuperMusicTrayIconLibrary");
+                if (!type.IsInstalled())
+                    type.Install();
+                type.SetAppHint(&addonRef);
+                err = deskbar.AddItem(&addonRef);
+            }
+			#elif !defined(IS_HAIKU_32BIT)
             // 64-bit Native: Keep using the fast internal executable allocation reference
             app_info info;
             be_app->GetAppInfo(&info);             
@@ -7570,7 +7637,11 @@ SuperMusicWindow::SuperMusicWindow()
     fProjectM = pm; 
 	#endif
     
-    setenv("LADSPA_PATH", "/boot/home/config/non-packaged/lib/ladspa", 1);  
+    #ifdef HSMT_VITRUVIAN
+    setenv("LADSPA_PATH", HSMT_LADSPA_DIR, 1);
+#else
+    setenv("LADSPA_PATH", "/boot/home/config/non-packaged/lib/ladspa", 1);
+#endif  
         
     BFont largeFont(be_bold_font);
     BFont smallFont(be_bold_font);
@@ -7751,7 +7822,7 @@ BLayoutBuilder::Group<>(fPlayerGroup, B_VERTICAL, 5)
     // Set container color to prevent bleed-through
     fStationGroup->SetViewColor(ui_color(B_LIST_BACKGROUND_COLOR));
     
-    fStationList = new BListView("station_list");
+    fStationList = new AppListView("station_list");
     fStationList->SetInvocationMessage(new BMessage(MSG_PLAY_STATION)); 
     
     // 1. Change to B_NO_BORDER to kill the light ghost lines
@@ -7982,7 +8053,7 @@ BLayoutBuilder::Group<>(fPlayerGroup, B_VERTICAL, 5)
     fChkPresetTimer->SetValue(cfg.autoShuffleVisuals ? B_CONTROL_ON : B_CONTROL_OFF);
     fChkVsync = new BCheckBox("chk_Vsync", "V-sync (needs a display driver with v-sync)", new BMessage(MSG_CFG_VSYNC));
     fChkVsync->SetValue(cfg.autoVsync ? B_CONTROL_ON : B_CONTROL_OFF);
-    fChkLoopback = new BCheckBox("chk_Loopback", "Visuals follow the music (set the input to the speakers)", new BMessage(MSG_CFG_LOOPBACK));
+    fChkLoopback = new BCheckBox("chk_Loopback", HSMT_LOOPBACK_LABEL, new BMessage(MSG_CFG_LOOPBACK));
     fChkLoopback->SetValue(cfg.autoLoopbackInput ? B_CONTROL_ON : B_CONTROL_OFF);
 
 
@@ -8088,7 +8159,12 @@ BLayoutBuilder::Group<>(fPlayerGroup, B_VERTICAL, 5)
     // --- CHECK FOR MESA OPENGL DRIVER CAPABILITY ---
     // If the vendor file is missing, the player cannot render advanced visual presets.
     struct stat mesaBuffer;
+#ifdef HSMT_VITRUVIAN
+    (void)mesaBuffer;
+    bool hasMesaDriver = true;   // (Mesa is the system's OpenGL)
+#else
     bool hasMesaDriver = (stat("/boot/system/add-ons/opengl/egl_vendor.d/libEGL_mesa.so", &mesaBuffer) == 0);
+#endif
 
 
 
@@ -8133,7 +8209,9 @@ BLayoutBuilder::Group<>(fConfigGroup, B_VERTICAL, 0)
         .Add(fChkSong, 1, 1)
         .Add(fChkTitle, 0, 2)
         .Add(fChkTheme, 1, 2)
+#ifndef HSMT_VITRUVIAN
         .Add(fShowUpdateCheck, 0, 3)
+#endif
         .Add(fChkDebug, 1, 3)
         .Add(fChkSysTray, 0, 4)
         .Add(fEnableladspa, 1, 4)
@@ -8489,7 +8567,7 @@ void SuperMusicWindow::UpdateMPVFilters() {
         filterChain = "@bouncy:lavfi=[";
 
         BString eqPart;
-        eqPart << "ladspa=file='/boot/home/config/non-packaged/lib/ladspa/mbeq_1197.so':p=mbeq:c=";
+        eqPart << "ladspa=file='" HSMT_LADSPA_DIR "/mbeq_1197.so':p=mbeq:c=";
         
         for (int i = 0; i < numBands; i++) {
             BString val;
@@ -8500,7 +8578,7 @@ void SuperMusicWindow::UpdateMPVFilters() {
         filterChain << eqPart;
 
         BString limiterPart;
-        limiterPart.SetToFormat("ladspa=file='/boot/home/config/non-packaged/lib/ladspa/fast_lookahead_limiter_1913.so':p=fastLookaheadLimiter:c=%.2f|%.2f|%.2f,",
+        limiterPart.SetToFormat("ladspa=file='" HSMT_LADSPA_DIR "/fast_lookahead_limiter_1913.so':p=fastLookaheadLimiter:c=%.2f|%.2f|%.2f,",
             (float)fLimitInput->Value(), 
             (float)fLimitLimit->Value(), 
             (float)fLimitRelease->Value() / 1000.0f);
@@ -10804,10 +10882,14 @@ public:
     	// =========================================================================
         // AUTOMATED BACKGROUND UPDATE CHECKER THREAD INITIALIZATION
         // =========================================================================
+#ifdef HSMT_VITRUVIAN   // (Ablyss Package Manager does the updating)
+        (void)BackgroundUpdateChecker;
+#else
         thread_id updateThread = spawn_thread(BackgroundUpdateChecker, "UpdateCheckerThread", B_NORMAL_PRIORITY, this);
         if (updateThread >= 0) {
             resume_thread(updateThread);
         }
+#endif
         // =========================================================================
     	
     	fetch_channels();
@@ -10861,7 +10943,11 @@ virtual bool QuitRequested() {
             
             // 2. SYNCHRONOUS WAIT: Force the app thread to wait until the thread is 100% gone
             status_t threadExitStatus = B_OK;
+#ifdef HSMT_VITRUVIAN   // (no wait with a timeout; the thread leaves at its next frame)
+            status_t waitResult = wait_for_thread(activeVisuals, &threadExitStatus);
+#else
             status_t waitResult = wait_for_thread_etc(activeVisuals, B_RELATIVE_TIMEOUT, 800000, &threadExitStatus); // 800ms timeout
+#endif
             
             if (waitResult == B_TIMED_OUT) {
                 if (cfg.debugEnable) printf("[DEBUG Visuals] Visualizer blocked on driver return. Forcing kill_thread.\n");

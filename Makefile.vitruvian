@@ -1,0 +1,26 @@
+# HaikuSuperMusicThingy on Vitruvian (make -f Makefile.vitruvian, then ./package-vitruvian.sh). Needs the libmpv, SDL2,
+# OpenAL, curl, OpenGL and nlohmann-json development packages, and projectM 4 built from its sources (Debian only has 3):
+# PROJECTM is its install folder.
+PROJECTM ?= $(HOME)/projectm
+VERSION := $(shell tr -d 'v \r\n' < VERSION)
+OUT := out-vitruvian
+NAME := HaikuSuperMusicThingy
+LIBDIR := /system/lib/haikusupermusicthingy
+CXXFLAGS = -std=c++17 -O3 -w
+DEFINES = -DHSMT_VITRUVIAN -DUSE_SYSTRAY -DUSE_SDL2 -DUSE_GL -DUSE_PROJECTM -DAPP_LOCAL_VERSION=\"$(VERSION)\"
+
+all: $(OUT)/$(NAME) $(OUT)/SuperMusicTray.so
+
+$(OUT)/$(NAME): haiku-supermusicthingy.cpp haiku-supermusicthingy.h icons.cpp vitruvian/hsmt_vos.h $(NAME).rdef VERSION
+	mkdir -p $(OUT)
+	$(CXX) $(CXXFLAGS) $(DEFINES) $$(pkg-config --cflags vos mpv libcurl sdl2 openal) -I$(PROJECTM)/include \
+		haiku-supermusicthingy.cpp icons.cpp -o $@ -L$(PROJECTM)/lib -Wl,-rpath,$(LIBDIR) -lprojectM-4 \
+		$$(pkg-config --libs mpv libcurl sdl2 openal vos) -lGL -lbe -lmedia -ltranslation -lnetwork -lpthread
+	sed -e 's/@V_MAJOR@/$(word 1,$(subst ., ,$(VERSION)))/' -e 's/@V_MIDDLE@/$(word 2,$(subst ., ,$(VERSION)))/' \
+		-e 's/@V_MINOR@/$(word 3,$(subst ., ,$(VERSION)))/' -e 's/@VERSION@/$(VERSION)/' $(NAME).rdef > $(OUT)/$(NAME).rdef
+	rc -o $(OUT)/$(NAME).rsrc $(OUT)/$(NAME).rdef
+	xres -o $@ $(OUT)/$(NAME).rsrc
+
+$(OUT)/SuperMusicTray.so: x86/deskbar-tray-x86.cpp x86/tray_light_icon.h
+	mkdir -p $(OUT)
+	$(CXX) $(CXXFLAGS) -shared -fPIC $$(pkg-config --cflags vos) x86/deskbar-tray-x86.cpp -o $@ $$(pkg-config --libs vos) -lbe
