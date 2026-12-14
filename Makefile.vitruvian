@@ -21,6 +21,9 @@ $(OUT)/$(NAME): haiku-supermusicthingy.cpp haiku-supermusicthingy.h icons.cpp vi
 	rc -o $(OUT)/$(NAME).rsrc $(OUT)/$(NAME).rdef
 	xres -o $@ $(OUT)/$(NAME).rsrc
 
-$(OUT)/SuperMusicTray.so: x86/deskbar-tray-x86.cpp x86/tray_light_icon.h
+$(OUT)/SuperMusicTray.so: x86/deskbar-tray-x86.cpp x86/tray_light_icon.h x86/SuperMusicTrayIconLibrary_x86.rdef
 	mkdir -p $(OUT)
 	$(CXX) $(CXXFLAGS) -shared -fPIC $$(pkg-config --cflags vos) x86/deskbar-tray-x86.cpp -o $@ $$(pkg-config --libs vos) -lbe
+	# (the vector icons: hDesktop finds them here and draws the tray item sharp when its dock zooms it)
+	rc -o $(OUT)/SuperMusicTray.rsrc x86/SuperMusicTrayIconLibrary_x86.rdef
+	xres -o $@ $(OUT)/SuperMusicTray.rsrc
