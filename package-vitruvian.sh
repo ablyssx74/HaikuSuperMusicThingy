@@ -4,7 +4,7 @@
 set -e
 cd "$(dirname "$0")"
 : "${PROJECTM:=$HOME/projectm}"
-ver=$(tr -d 'v \r\n' < VERSION)-4
+ver=$(tr -d 'v \r\n' < VERSION)-5
 vos=$(dpkg-query -W -f='${Version}' vos)
 data=/system/data/HaikuSuperMusicThingy
 root=$(mktemp -d)
@@ -34,7 +34,7 @@ Package: haikusupermusicthingy
 Version: $ver
 Architecture: amd64
 Maintainer: ablyssx74 <noreply@users.noreply.github.com>
-Depends: vos (= $vos), libmpv2, libsdl2-2.0-0, libopenal1, libgl1, libgl1-mesa-dri, libcurl4t64, swh-plugins
+Depends: vos (>= 0.7.0+git250), vos (<< 0.8~), libmpv2, libsdl2-2.0-0, libopenal1, libgl1, libgl1-mesa-dri, libcurl4t64, swh-plugins
 Section: sound
 Priority: optional
 Description: HaikuSuperMusicThingy, a SomaFM player, for Vitruvian
