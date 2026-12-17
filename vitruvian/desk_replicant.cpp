@@ -12,7 +12,18 @@
 #include <Roster.h>
 #include <String.h>
 #include <View.h>
+#include <InterfaceDefs.h>
+#include <Node.h>
+#include <Screen.h>
+#include <TranslationUtils.h>
 #include <Window.h>
+#include <fs_attr.h>
+
+#include <dlfcn.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <typeinfo>
+#include <vector>
 
 using namespace hsmt_desk;
 
@@ -34,10 +45,145 @@ BRect ButtonRect(int i)
 }
 BRect VolumeRect() { return BRect(120, 94, kWidth - 16, 108); }
 
-// there is no panel: everything sits on the wallpaper
-const rgb_color kButton = {20, 20, 24, 110},
-	kShadow = {0, 0, 0, 170},
-	kText = {255, 255, 255, 255}, kDim = {222, 222, 228, 255}, kAccent = {224, 70, 130, 255};
+// there is no panel: everything sits on the wallpaper, so there are colors for a dark one and for a light one
+struct Colors {
+	rgb_color button, shadow, text, dim;
+};
+const Colors kOnDark = {{20, 20, 24, 110}, {0, 0, 0, 170}, {255, 255, 255, 255}, {222, 222, 228, 255}};
+const Colors kOnLight = {{255, 255, 255, 120}, {255, 255, 255, 170}, {18, 18, 22, 255}, {48, 48, 56, 255}};
+const rgb_color kAccent = {224, 70, 130, 255};
+
+// SnakeTracker's own answer to "is the wallpaper light here?", which it colors the icon labels by
+typedef bool (*WallpaperLightUnder)(BWindow*, BRect, bool*);
+
+// Any other Tracker: the same question, answered from the wallpaper it is set to show (the attribute on the Desktop folder).
+class Wallpaper {
+public:
+	bool LightUnder(BView* desktop, BRect area)
+	{
+		_Refresh();
+		const int32 plain = BScreen().DesktopColor().Brightness();
+		if (fGrid.empty())
+			return plain > 140;
+
+		// where the picture sits in the view (as BackgroundImage::Show() places it)
+		const BRect view = desktop->Bounds();
+		const float viewWidth = view.Width() + 1, viewHeight = view.Height() + 1;
+		float scale = 1, left = fOffset.x, top = fOffset.y;
+		if (fMode == kScaled)
+			scale = max_c(viewWidth / fWidth, viewHeight / fHeight);
+		if (fMode != kAtOffset) {
+			left = (viewWidth - fWidth * scale) / 2;
+			top = (viewHeight - fHeight * scale) / 2;
+		}
+
+		int32 sum = 0;
+		const int kAcross = 16, kDown = 8;
+		for (int j = 0; j < kDown; j++) {
+			for (int i = 0; i < kAcross; i++) {
+				float x = (area.left + (i + 0.5f) * area.Width() / kAcross - left) / scale;
+				float y = (area.top + (j + 0.5f) * area.Height() / kDown - top) / scale;
+				int32 px = (int32)floorf(x), py = (int32)floorf(y);
+				if (fMode == kTiled) {
+					px = (px % fWidth + fWidth) % fWidth;
+					py = (py % fHeight + fHeight) % fHeight;
+				} else if (px < 0 || py < 0 || px >= fWidth || py >= fHeight) {
+					sum += plain;
+					continue;
+				}
+				sum += fGrid[(py / kSquare) * fColumns + px / kSquare];
+			}
+		}
+		return sum / (kAcross * kDown) > 140;
+	}
+
+private:
+	enum { kAtOffset, kCentered, kScaled, kTiled };
+	static const int32 kSquare = 8;
+
+	void _Refresh()
+	{
+		BString path;
+		int32 mode = kTiled;
+		BPoint offset;
+		_Setting(path, mode, offset);
+		fMode = mode;
+		fOffset = offset;
+
+		struct stat st;
+		time_t changed = path.Length() > 0 && stat(path.String(), &st) == 0 ? st.st_mtime : 0;
+		if (path == fPath && changed == fChanged)
+			return;
+		fPath = path;
+		fChanged = changed;
+		fGrid.clear();
+		if (path.Length() == 0)
+			return;
+
+		// the picture is loaded once, and only how bright it is is kept
+		BBitmap* picture = BTranslationUtils::GetBitmap(path.String());
+		if (picture == NULL)
+			return;
+		if (picture->ColorSpace() == B_RGB32 || picture->ColorSpace() == B_RGBA32) {
+			fWidth = picture->Bounds().IntegerWidth() + 1;
+			fHeight = picture->Bounds().IntegerHeight() + 1;
+			fColumns = (fWidth + kSquare - 1) / kSquare;
+			fGrid.assign(fColumns * ((fHeight + kSquare - 1) / kSquare), 0);
+			for (int32 top = 0; top < fHeight; top += kSquare) {
+				for (int32 left = 0; left < fWidth; left += kSquare) {
+					int32 sum = 0, count = 0;
+					for (int32 y = top; y < top + kSquare && y < fHeight; y += 2) {
+						const uint8* line = (const uint8*)picture->Bits() + y * picture->BytesPerRow();
+						for (int32 x = left; x < left + kSquare && x < fWidth; x += 2, count++) {
+							rgb_color color = {line[x * 4 + 2], line[x * 4 + 1], line[x * 4], 255};
+							sum += color.Brightness();
+						}
+					}
+					fGrid[(top / kSquare) * fColumns + left / kSquare] = sum / count;
+				}
+			}
+		}
+		delete picture;
+	}
+
+	// the picture for the workspace shown: one set for it alone, or else the last one that includes it
+	void _Setting(BString& path, int32& mode, BPoint& offset)
+	{
+		BPath desktop;
+		if (find_directory(B_DESKTOP_DIRECTORY, &desktop) != B_OK)
+			return;
+		BNode node(desktop.Path());
+		attr_info info;
+		if (node.InitCheck() != B_OK || node.GetAttrInfo("be:bgndimginfo", &info) != B_OK
+			|| info.size <= 0 || info.size > 1024 * 1024)
+			return;
+		std::vector<char> buffer(info.size);
+		BMessage settings;
+		if (node.ReadAttr("be:bgndimginfo", info.type, 0, buffer.data(), info.size) != info.size
+			|| settings.Unflatten(buffer.data()) != B_OK)
+			return;
+
+		const uint32 mask = 1u << current_workspace();
+		const char* each;
+		for (int32 i = 0; settings.FindString("be:bgndimginfopath", i, &each) == B_OK; i++) {
+			uint32 workspaces = (uint32)settings.GetInt32("be:bgndimginfoworkspaces", i, -1);
+			if ((workspaces & mask) == 0)
+				continue;
+			path = each;
+			mode = settings.GetInt32("be:bgndimginfomode", i, kTiled);
+			offset = BPoint();
+			settings.FindPoint("be:bgndimginfooffset", i, &offset);
+			if (workspaces == mask)
+				break;
+		}
+	}
+
+	BString				fPath;
+	time_t				fChanged = 0;
+	int32				fMode = kTiled, fWidth = 0, fHeight = 0, fColumns = 0;
+	BPoint				fOffset;
+	std::vector<uint8>	fGrid;
+};
 
 }
 
@@ -96,6 +242,8 @@ public:
 	{
 		switch (message->what) {
 			case kTick:
+				if (_LookAtWallpaper())
+					Invalidate();
 				if (!BMessenger(HSMT_APP_SIGNATURE).IsValid())
 					_NotRunning();
 				else if (!fDraggingVolume)
@@ -117,6 +265,9 @@ public:
 
 	virtual void Draw(BRect)
 	{
+		// (a new wallpaper has the Desktop draw again, so the colors change with it)
+		if (_LookAtWallpaper())
+			Invalidate();
 		SetDrawingMode(B_OP_ALPHA);
 		SetBlendingMode(B_PIXEL_ALPHA, B_ALPHA_OVERLAY);
 		BRect art = ArtRect();
@@ -125,9 +276,9 @@ public:
 			DrawBitmap(fArt, art.LeftTop());
 			SetDrawingMode(B_OP_ALPHA);
 		} else {
-			SetHighColor(kButton);
+			SetHighColor(fColors->button);
 			FillRect(art);
-			SetHighColor(kDim);
+			SetHighColor(fColors->dim);
 			BPoint c(art.left + art.Width() / 2, art.top + art.Height() / 2);
 			FillEllipse(c + BPoint(-10, 18), 12, 9);
 			FillRect(BRect(c.x - 2, c.y - 28, c.x + 2, c.y + 18));
@@ -137,18 +288,18 @@ public:
 		BFont font(be_bold_font);
 		font.SetSize(13);
 		SetFont(&font);
-		_Text(fRunning ? fStation : BString("SuperMusicThingy"), 26, kText);
+		_Text(fRunning ? fStation : BString("SuperMusicThingy"), 26, fColors->text);
 		font = *be_plain_font;
 		font.SetSize(11);
 		SetFont(&font);
-		_Text(fRunning ? fSong : BString("Press play to start it"), 44, kDim);
+		_Text(fRunning ? fSong : BString("Press play to start it"), 44, fColors->dim);
 
 		for (int i = 0; i < kButtons; i++)
 			_DrawButton(i);
 
 		BRect v = VolumeRect();
 		float y = v.top + v.Height() / 2, x = v.left + 6 + (v.Width() - 12) * fVolume / 100;
-		SetHighColor(kButton);
+		SetHighColor(fColors->button);
 		FillRoundRect(BRect(v.left, y - 2, v.right, y + 2), 2, 2);
 		if (fRunning) {
 			SetHighColor(kAccent);
@@ -204,6 +355,8 @@ public:
 			to.x = max_c(room.left, min_c(to.x, room.right - Bounds().Width()));
 			to.y = max_c(room.top, min_c(to.y, room.bottom - Bounds().Height()));
 			MoveTo(to);
+			if (_LookAtWallpaper())
+				Invalidate();
 		}
 	}
 
@@ -216,6 +369,26 @@ public:
 	}
 
 private:
+	// true when the colors had to change
+	bool _LookAtWallpaper()
+	{
+		if (Window() == NULL || Parent() == NULL)
+			return false;
+		static WallpaperLightUnder ask = (WallpaperLightUnder)dlsym(RTLD_DEFAULT,
+			"_ZN8BPrivate11BDeskWindow19WallpaperLightUnderE5BRectPb");
+		bool light = false;
+		BRect area(Frame().left + 120, Frame().top + 12, Frame().right - 10, Frame().bottom - 6);
+		if (ask == NULL || strcmp(typeid(*Window()).name(), "N8BPrivate11BDeskWindowE") != 0
+			|| !ask(Window(), area, &light)) {
+			light = fWallpaper.LightUnder(Parent(), area);
+		}
+		const Colors* colors = light ? &kOnLight : &kOnDark;
+		if (colors == fColors)
+			return false;
+		fColors = colors;
+		return true;
+	}
+
 	void _Text(const BString& text, float baseline, rgb_color color)
 	{
 		BString line(text);
@@ -223,7 +396,7 @@ private:
 		BFont font;
 		GetFont(&font);
 		font.TruncateString(&line, B_TRUNCATE_END, kWidth - 120 - 10);
-		SetHighColor(kShadow);
+		SetHighColor(fColors->shadow);
 		DrawString(line.String(), BPoint(121, baseline + 1));
 		SetHighColor(color);
 		DrawString(line.String(), BPoint(120, baseline));
@@ -232,11 +405,11 @@ private:
 	void _DrawButton(int i)
 	{
 		BRect r = ButtonRect(i);
-		SetHighColor(kButton);
+		SetHighColor(fColors->button);
 		FillRoundRect(r, 7, 7);
 		float x = r.left + 20, y = r.top + 15;
 		bool lit = i == kFavoriteButton && fRunning && fFavorite;
-		SetHighColor(lit ? kAccent : fRunning || i == kPlayButton ? kText : kDim);
+		SetHighColor(lit ? kAccent : fRunning || i == kPlayButton ? fColors->text : fColors->dim);
 		switch (i) {
 			case kPlayButton:
 				if (fRunning && fPlaying && !fPaused) {
@@ -381,6 +554,8 @@ private:
 		return bitmap;
 	}
 
+	const Colors*	fColors = &kOnDark;
+	Wallpaper		fWallpaper;
 	BMessageRunner*	fRunner = NULL;
 	BBitmap*		fArt = NULL;
 	int64			fArtKey = 0;

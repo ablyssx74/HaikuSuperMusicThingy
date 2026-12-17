@@ -30,6 +30,6 @@ $(OUT)/SuperMusicTray.so: x86/deskbar-tray-x86.cpp x86/tray_light_icon.h x86/Sup
 
 $(OUT)/SuperMusicReplicant.so: vitruvian/desk_replicant.cpp vitruvian/hsmt_desk.h vitruvian/desk_replicant.rdef
 	mkdir -p $(OUT)
-	$(CXX) $(CXXFLAGS) -shared -fPIC $$(pkg-config --cflags vos) vitruvian/desk_replicant.cpp -o $@ $$(pkg-config --libs vos) -lbe
+	$(CXX) $(CXXFLAGS) -shared -fPIC $$(pkg-config --cflags vos) vitruvian/desk_replicant.cpp -o $@ $$(pkg-config --libs vos) -lbe -ltranslation
 	rc -o $(OUT)/SuperMusicReplicant.rsrc vitruvian/desk_replicant.rdef
 	xres -o $@ $(OUT)/SuperMusicReplicant.rsrc
