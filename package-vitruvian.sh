@@ -4,7 +4,7 @@
 set -e
 cd "$(dirname "$0")"
 : "${PROJECTM:=$HOME/projectm}"
-ver=$(tr -d 'v \r\n' < VERSION).1-4
+ver=$(tr -d 'v \r\n' < VERSION).1-9
 vos=$(dpkg-query -W -f='${Version}' vos)
 data=/system/data/HaikuSuperMusicThingy
 root=$(mktemp -d)
@@ -12,6 +12,7 @@ chmod 755 "$root"
 mkdir -p "$root/DEBIAN" "$root/system/apps" "$root$data/milkdrops/presets_stock" "$root/system/lib/haikusupermusicthingy"
 install -m 755 out-vitruvian/HaikuSuperMusicThingy "$root/system/apps/HaikuSuperMusicThingy"
 install -m 755 out-vitruvian/SuperMusicTray.so "$root$data/SuperMusicTray.so"
+install -m 755 out-vitruvian/SuperMusicReplicant.so "$root$data/SuperMusicReplicant.so"
 cp -r presets_stock/. "$root$data/milkdrops/presets_stock/"
 cp -P "$PROJECTM"/lib/libprojectM-4.so.4* "$root/system/lib/haikusupermusicthingy/"
 cp lib/LICENSE.txt "$root$data/projectM-LICENSE.txt"

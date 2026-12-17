@@ -139,6 +139,7 @@ const std::string BASE_URL = "https://somafm.com/";
 #include <AL/alc.h>
 #ifdef HSMT_VITRUVIAN
 #include "vitruvian/hsmt_vos.h"
+#include "vitruvian/hsmt_desk.h"
 #endif
 
 // Milkdrop auto-shuffle timer
@@ -7624,6 +7625,136 @@ void SuperMusicWindow::UpdateTrayState(bool enabled, bool hideWindow) {
 
 
 
+#ifdef HSMT_VITRUVIAN
+// In compact mode: a grip that is dragged to the desktop and becomes the mini player (vitruvian/desk_replicant.cpp) there.
+class DeskDragHandle : public BView {
+public:
+    DeskDragHandle()
+        : BView("desk_drag_handle", B_WILL_DRAW | B_PULSE_NEEDED) {
+        BSize size(46, 20);
+        SetExplicitMinSize(size);
+        SetExplicitMaxSize(size);
+        SetExplicitAlignment(BAlignment(B_ALIGN_LEFT, B_ALIGN_VERTICAL_CENTER));
+    }
+
+    void AttachedToWindow() override {
+        BView::AttachedToWindow();
+        AdoptParentColors();
+    }
+
+    void Pulse() override {
+        if (fDrawn != cfg.compactMode)
+            Invalidate();
+    }
+
+    void Draw(BRect) override {
+        fDrawn = cfg.compactMode;
+        SetToolTip(fDrawn ? "Drag to the desktop for a mini player" : (const char*)NULL);
+        if (!fDrawn)
+            return;
+        SetHighColor(ui_color(B_PANEL_TEXT_COLOR));
+        for (int x = 0; x < 3; x++)
+            for (int y = 0; y < 3; y++)
+                FillRect(BRect(4 + x * 6, 3 + y * 6, 6 + x * 6, 5 + y * 6));
+    }
+
+    void MouseDown(BPoint where) override {
+        fPressed = cfg.compactMode;
+        fStart = where;
+        if (fPressed)
+            SetMouseEventMask(B_POINTER_EVENTS, 0);
+    }
+
+    void MouseUp(BPoint) override { fPressed = false; }
+
+    void MouseMoved(BPoint where, uint32, const BMessage*) override {
+        if (!fPressed || (fabs(where.x - fStart.x) < 4 && fabs(where.y - fStart.y) < 4))
+            return;
+        fPressed = false;
+        if (!RegisterAddOn())
+            return;
+        BMessage archive(B_ARCHIVED_OBJECT);
+        archive.AddString("class", HSMT_DESK_CLASS);
+        archive.AddString("add_on", HSMT_DESK_SIGNATURE);
+        archive.AddString("_name", HSMT_DESK_CLASS);
+        archive.AddRect("_frame", BRect(0, 0, hsmt_desk::kWidth - 1, hsmt_desk::kHeight - 1));
+        archive.AddBool("be:load_each_time", true);   // one is enough
+        DragMessage(&archive, BRect(where.x - 40, where.y - 20,
+            where.x - 40 + hsmt_desk::kWidth - 1, where.y - 20 + hsmt_desk::kHeight - 1));
+    }
+
+    // Tracker finds the replicant's add-on by its signature, now and after every restart
+    static bool RegisterAddOn() {
+        entry_ref ref;
+        if (get_ref_for_path(HSMT_DATA_DIR "/SuperMusicReplicant.so", &ref) != B_OK
+            || !BEntry(&ref).Exists())
+            return false;
+        BMimeType type(HSMT_DESK_SIGNATURE);
+        if (!type.IsInstalled())
+            type.Install();
+        return type.SetAppHint(&ref) == B_OK;
+    }
+
+private:
+    bool   fDrawn = false;
+    bool   fPressed = false;
+    BPoint fStart;
+};
+
+// The cover, scaled down into the file the replicant reads. Returns what names this cover, or 0 for none.
+static int64 DeskArt(BBitmap* art) {
+    static BBitmap* written = nullptr;
+    static std::string writtenFor;
+    static int64 key = 0;
+    if (art == nullptr || !art->IsValid()
+        || (art->ColorSpace() != B_RGB32 && art->ColorSpace() != B_RGBA32))
+        return 0;
+    if (art == written && writtenFor == currentStationID)
+        return key;
+
+    const int n = hsmt_desk::kArtSize;
+    const int w = art->Bounds().IntegerWidth() + 1, h = art->Bounds().IntegerHeight() + 1;
+    const uint8* bits = (const uint8*)art->Bits();
+    const int32 stride = art->BytesPerRow();
+    std::vector<uint8> out(n * n * 4);
+    for (int y = 0; y < n; y++) {
+        int y0 = y * h / n, y1 = std::max(y0 + 1, (y + 1) * h / n);
+        for (int x = 0; x < n; x++) {
+            int x0 = x * w / n, x1 = std::max(x0 + 1, (x + 1) * w / n);
+            unsigned sum[3] = {0, 0, 0}, count = 0;
+            for (int sy = y0; sy < y1; sy++) {
+                for (int sx = x0; sx < x1; sx++, count++) {
+                    for (int c = 0; c < 3; c++)
+                        sum[c] += bits[sy * stride + sx * 4 + c];
+                }
+            }
+            uint8* p = &out[(y * n + x) * 4];
+            for (int c = 0; c < 3; c++)
+                p[c] = sum[c] / count;
+            p[3] = 255;
+        }
+    }
+
+    BPath path;
+    if (!hsmt_desk::ArtPath(path))
+        return 0;
+    BString temporary(path.Path());
+    temporary << ".new";
+    {
+        BFile file(temporary.String(), B_WRITE_ONLY | B_CREATE_FILE | B_ERASE_FILE);
+        if (file.InitCheck() != B_OK || file.Write(out.data(), out.size()) != (ssize_t)out.size())
+            return 0;
+    }
+    if (rename(temporary.String(), path.Path()) != 0)
+        return 0;
+    written = art;
+    writtenFor = currentStationID;
+    key = system_time();
+    return key;
+}
+#endif
+
+
 SuperMusicWindow::SuperMusicWindow()
     : BWindow(BRect(100, 100, 350, 250), "SuperMusicThingy", B_TITLED_WINDOW, 
     B_ASYNCHRONOUS_CONTROLS | B_AUTO_UPDATE_SIZE_LIMITS | B_QUIT_ON_WINDOW_CLOSE)
@@ -7794,6 +7925,9 @@ BLayoutBuilder::Group<>(fPlayerGroup, B_VERTICAL, 5)
             .Add(fquality)
             .AddStrut(6.0f * scale)
             .Add(fCompactModeRadio) 
+#ifdef HSMT_VITRUVIAN
+            .Add(new DeskDragHandle())
+#endif
             .AddGlue()              
          .End()          
          .AddGlue(2)
@@ -10350,6 +10484,43 @@ void SuperMusicWindow::MessageReceived(BMessage* message)
             if (fSongView) fSongView->SetText("Stopped");
             break;
 
+#ifdef HSMT_VITRUVIAN
+        case hsmt_desk::kAsk: {
+            int idle = 1, paused = 0;
+            if (mpv) {
+                mpv_get_property(mpv, "idle-active", MPV_FORMAT_FLAG, &idle);
+                mpv_get_property(mpv, "pause", MPV_FORMAT_FLAG, &paused);
+            }
+            BMessage answer(hsmt_desk::kState);
+            answer.AddString("station", currentStation.empty() ? "SuperMusicThingy" : currentStation.c_str());
+            answer.AddString("song", !mpv || idle ? "Nothing playing" : paused ? "Paused" : currentSong.c_str());
+            answer.AddBool("playing", mpv && !idle);
+            answer.AddBool("paused", paused != 0);
+            answer.AddBool("favorite", is_favorite());
+            answer.AddInt32("volume", fVolumeSlider ? fVolumeSlider->Value() : (int32)cfg.currentVolume);
+            answer.AddInt64("art", DeskArt(fAlbumArt));
+            message->SendReply(&answer, (BHandler*)NULL, 0);
+            break;
+        }
+
+        case hsmt_desk::kVolume: {
+            int32 value;
+            if (message->FindInt32("volume", &value) != B_OK || !mpv)
+                break;
+            value = std::max((int32)0, std::min(value, (int32)100));
+            if (fVolumeSlider) {
+                fVolumeSlider->SetValue(value);
+                fVolumeSlider->Invalidate();
+            }
+            cfg.currentVolume = static_cast<float>(value);
+            double vol = (double)value;
+            mpv_set_property(mpv, "volume", MPV_FORMAT_DOUBLE, &vol);
+            if (message->GetBool("done", false))
+                save_config();
+            break;
+        }
+#endif
+
         case MSG_NOW_PLAYING_ASK: {
             BMessage answer(MSG_NOW_PLAYING);
             answer.AddString("text", NowPlayingText().String());
@@ -10931,6 +11102,9 @@ public:
     	}
     	// -------------------------------------
 
+#ifdef HSMT_VITRUVIAN
+    	DeskDragHandle::RegisterAddOn();   // for a mini player that is already on the desktop
+#endif
     	gGuiWindow = new SuperMusicWindow();      
     	gGuiWindow->Show();
     
@@ -11501,6 +11675,18 @@ extern "C" _EXPORT BArchivable* instantiate_tray_icon(BMessage* data) {
 
 void SuperMusicApp::MessageReceived(BMessage* message) { 
     switch (message->what) {
+#ifdef HSMT_VITRUVIAN
+        case hsmt_desk::kAsk:
+            if (gGuiWindow != nullptr)
+                BMessenger(gGuiWindow).SendMessage(message, message->ReturnAddress(), 0);
+            break;
+        case hsmt_desk::kVolume:
+        case MSG_PLAY:
+        case MSG_ADD_FAV:
+            if (gGuiWindow != nullptr)
+                gGuiWindow->PostMessage(message);
+            break;
+#endif
         case MSG_NOW_PLAYING_ASK: {
             BWindow* win = WindowAt(0);
             if (win) {

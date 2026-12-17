@@ -9,9 +9,9 @@ LIBDIR := /system/lib/haikusupermusicthingy
 CXXFLAGS = -std=c++17 -O3 -w
 DEFINES = -DHSMT_VITRUVIAN -DUSE_SYSTRAY -DUSE_SDL2 -DUSE_GL -DUSE_PROJECTM -DAPP_LOCAL_VERSION=\"$(VERSION)\"
 
-all: $(OUT)/$(NAME) $(OUT)/SuperMusicTray.so
+all: $(OUT)/$(NAME) $(OUT)/SuperMusicTray.so $(OUT)/SuperMusicReplicant.so
 
-$(OUT)/$(NAME): haiku-supermusicthingy.cpp haiku-supermusicthingy.h icons.cpp vitruvian/hsmt_vos.h $(NAME).rdef VERSION
+$(OUT)/$(NAME): haiku-supermusicthingy.cpp haiku-supermusicthingy.h icons.cpp vitruvian/hsmt_vos.h vitruvian/hsmt_desk.h $(NAME).rdef VERSION
 	mkdir -p $(OUT)
 	$(CXX) $(CXXFLAGS) $(DEFINES) $$(pkg-config --cflags vos mpv libcurl sdl2 openal) -I$(PROJECTM)/include \
 		haiku-supermusicthingy.cpp icons.cpp -o $@ -L$(PROJECTM)/lib -Wl,-rpath,$(LIBDIR) -lprojectM-4 \
@@ -27,3 +27,9 @@ $(OUT)/SuperMusicTray.so: x86/deskbar-tray-x86.cpp x86/tray_light_icon.h x86/Sup
 	# (the vector icons: hDesktop finds them here and draws the tray item sharp when its dock zooms it)
 	rc -o $(OUT)/SuperMusicTray.rsrc x86/SuperMusicTrayIconLibrary_x86.rdef
 	xres -o $@ $(OUT)/SuperMusicTray.rsrc
+
+$(OUT)/SuperMusicReplicant.so: vitruvian/desk_replicant.cpp vitruvian/hsmt_desk.h vitruvian/desk_replicant.rdef
+	mkdir -p $(OUT)
+	$(CXX) $(CXXFLAGS) -shared -fPIC $$(pkg-config --cflags vos) vitruvian/desk_replicant.cpp -o $@ $$(pkg-config --libs vos) -lbe
+	rc -o $(OUT)/SuperMusicReplicant.rsrc vitruvian/desk_replicant.rdef
+	xres -o $@ $(OUT)/SuperMusicReplicant.rsrc
