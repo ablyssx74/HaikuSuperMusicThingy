@@ -226,6 +226,11 @@ inline void SwapWindow(SDL_Window*)
 	static std::vector<uint8_t> pixels;
 	const int w = gWidth, h = gHeight;
 	pixels.resize((size_t)w * h * 4);
+	// projectM puts the frame in framebuffer 0 but leaves one of its own buffers bound for reading
+	typedef void (*BindFramebuffer)(unsigned int, unsigned int);
+	static BindFramebuffer bindFramebuffer = (BindFramebuffer)SDL_GL_GetProcAddress("glBindFramebuffer");
+	if (bindFramebuffer != nullptr)
+		bindFramebuffer(0x8CA8 /* GL_READ_FRAMEBUFFER */, 0);
 	glReadPixels(0, 0, w, h, GL_BGRA, GL_UNSIGNED_BYTE, pixels.data());
 
 	std::lock_guard<std::mutex> lock(gWindowLock);
