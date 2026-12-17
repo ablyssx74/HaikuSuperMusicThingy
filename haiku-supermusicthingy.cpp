@@ -380,6 +380,9 @@ void load_config() {
                 cfg.autoVsync = j.value("autoVsync", false);
                 cfg.autoLoopbackInput = j.value("autoLoopbackInput", false);
                 cfg.ladspaEnabled = j.value("ladspaEnabled", false);
+#ifdef HSMT_VITRUVIAN   // (not offered there: the mbeq plugin outputs silence or loud noise at random)
+                cfg.ladspaEnabled = false;
+#endif
                 cfg.showVisuals = j.value("showVisuals", false);   
                 cfg.showSpectrumVisuals = j.value("showSpectrumVisuals", true);   
                 cfg.shuffleFavsOnly = j.value("shuffleFavsOnly", false); 
@@ -8088,6 +8091,9 @@ BLayoutBuilder::Group<>(fPlayerGroup, B_VERTICAL, 5)
 	fEnableSpectrum->SetToolTip("Show or hide native spectrum visualizers.\nRight mouse click on the spectrum to toggle through all modes.\nDouble left click to toggle fullscreen.\nMotorcycle spectrum: use center mouse wheel to toggle fullscreen,\nleft click to jump, and double left click to do front flip.");   
 
     
+#ifdef HSMT_VITRUVIAN
+	fEnableladspa = nullptr;
+#else
 	bool ladspaSupported = IsFFmpegLadspaAvailable();
 	fEnableladspa = new BCheckBox("enable_ladspa", "Ladspa", new BMessage(MSG_TOGGLE_LADSPA)); 
 
@@ -8097,6 +8103,7 @@ BLayoutBuilder::Group<>(fPlayerGroup, B_VERTICAL, 5)
 		} else {
     	fEnableladspa->SetValue(cfg.ladspaEnabled ? B_CONTROL_ON : B_CONTROL_OFF);
 	}
+#endif
 
 
     fEQContainer = new BGroupView(B_VERTICAL, 5); 
@@ -8214,7 +8221,9 @@ BLayoutBuilder::Group<>(fConfigGroup, B_VERTICAL, 0)
 #endif
         .Add(fChkDebug, 1, 3)
         .Add(fChkSysTray, 0, 4)
+#ifndef HSMT_VITRUVIAN
         .Add(fEnableladspa, 1, 4)
+#endif
         .Add(fEQToggle, 0, 5)
         .Add(fEnableSpectrum, 1, 5)
     .End()
@@ -8234,12 +8243,12 @@ BLayoutBuilder::Group<>(fConfigGroup, B_VERTICAL, 0)
     if (!cfg.showNotifications) fSizeContainer->Hide();	
 	if (!cfg.eqEnabled) {
     	fEQContainer->Hide();
-    	fEnableladspa->Hide();
+    	if (fEnableladspa) fEnableladspa->Hide();
     	fEnableSpectrum->Hide();
 	}
 	if (!cfg.debugEnable) {
 		fChkSysTray->Hide();
-		fEnableladspa->Hide();	
+		if (fEnableladspa) fEnableladspa->Hide();
 	}
     if (!hasMesaDriver) {
     	if (fVisualsCheckbox)  fVisualsCheckbox->Hide();

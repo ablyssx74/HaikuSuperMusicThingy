@@ -17,7 +17,7 @@
 #include <vector>
 
 #define HSMT_DATA_DIR "/system/data/HaikuSuperMusicThingy"
-#define HSMT_LADSPA_DIR "/usr/lib/ladspa"   // (the package depends on swh-plugins)
+#define HSMT_LADSPA_DIR "/usr/lib/ladspa"   // (unused: the LADSPA option is not offered here)
 
 namespace hsmt_vos {
 
