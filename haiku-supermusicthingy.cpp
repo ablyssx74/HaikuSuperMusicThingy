@@ -8219,13 +8219,21 @@ BLayoutBuilder::Group<>(fConfigGroup, B_VERTICAL, 0)
 #ifndef HSMT_VITRUVIAN
         .Add(fShowUpdateCheck, 0, 3)
 #endif
+#ifdef HSMT_VITRUVIAN
+        .Add(fChkDebug, 0, 3)   // (in the update checkbox's place, or the row is half empty)
+#else
         .Add(fChkDebug, 1, 3)
+#endif
         .Add(fChkSysTray, 0, 4)
 #ifndef HSMT_VITRUVIAN
         .Add(fEnableladspa, 1, 4)
 #endif
         .Add(fEQToggle, 0, 5)
+#ifdef HSMT_VITRUVIAN
+        .Add(fEnableSpectrum, 1, 3)   // (beside Debug Mode)
+#else
         .Add(fEnableSpectrum, 1, 5)
+#endif
     .End()
    	.Add(fEQContainer)
      #ifdef USE_PROJECTM
@@ -8540,7 +8548,12 @@ void SuperMusicWindow::UpdateMPVFilters() {
 
     if (!cfg.ladspaEnabled) {
         // --- NATIVE FILTERS (Direct Comma Chaining) ---
+#ifdef HSMT_VITRUVIAN
+        // one ffmpeg graph without workers: as separate filters, ffmpeg starts a thread per CPU core for each of them
+        filterChain = "@bouncy:lavfi=graph=[";
+#else
         filterChain = ""; 
+#endif
         
         for (int i = 0; i < numBands; i++) {
             BString band;
@@ -8565,7 +8578,11 @@ void SuperMusicWindow::UpdateMPVFilters() {
                                 inputGain, limitVal, (float)fLimitRelease->Value());
         filterChain << limiterPart;
 
+#ifdef HSMT_VITRUVIAN
+	   filterChain << ",asetnsamples=n=1024,astats=metadata=1:reset=1]:o=[threads=1]";
+#else
 	   filterChain << ",asetnsamples=n=1024,@bouncy:astats=metadata=1:reset=1";
+#endif
        //filterChain << ",@bouncy:astats=metadata=1:reset=1"; 
 
 
