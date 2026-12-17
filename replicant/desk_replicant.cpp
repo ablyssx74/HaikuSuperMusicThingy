@@ -20,6 +20,7 @@
 #include <fs_attr.h>
 
 #include <dlfcn.h>
+#include <math.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <typeinfo>
@@ -59,6 +60,8 @@ typedef bool (*WallpaperLightUnder)(BWindow*, BRect, bool*);
 // Any other Tracker: the same question, answered from the wallpaper it is set to show (the attribute on the Desktop folder).
 class Wallpaper {
 public:
+	Wallpaper() : fChanged(0), fMode(kTiled), fWidth(0), fHeight(0), fColumns(0) {}
+
 	bool LightUnder(BView* desktop, BRect area)
 	{
 		_Refresh();
@@ -159,8 +162,8 @@ private:
 			return;
 		std::vector<char> buffer(info.size);
 		BMessage settings;
-		if (node.ReadAttr("be:bgndimginfo", info.type, 0, buffer.data(), info.size) != info.size
-			|| settings.Unflatten(buffer.data()) != B_OK)
+		if (node.ReadAttr("be:bgndimginfo", info.type, 0, &buffer[0], info.size) != info.size
+			|| settings.Unflatten(&buffer[0]) != B_OK)
 			return;
 
 		const uint32 mask = 1u << current_workspace();
@@ -179,8 +182,8 @@ private:
 	}
 
 	BString				fPath;
-	time_t				fChanged = 0;
-	int32				fMode = kTiled, fWidth = 0, fHeight = 0, fColumns = 0;
+	time_t				fChanged;
+	int32				fMode, fWidth, fHeight, fColumns;
 	BPoint				fOffset;
 	std::vector<uint8>	fGrid;
 };
@@ -191,7 +194,8 @@ private:
 class SMTDeskPlayer : public BView {
 public:
 	SMTDeskPlayer(BMessage* archive)
-		: BView(archive)
+		: BView(archive), fColors(&kOnDark), fRunner(NULL), fArt(NULL), fArtKey(0),
+		fRunning(false), fPlaying(false), fPaused(false), fFavorite(false), fDraggingVolume(false), fMoving(false), fVolume(75)
 	{
 		SetFlags(Flags() | B_WILL_DRAW | B_TRANSPARENT_BACKGROUND);
 		ResizeTo(kWidth - 1, kHeight - 1);
@@ -374,11 +378,18 @@ private:
 	{
 		if (Window() == NULL || Parent() == NULL)
 			return false;
-		static WallpaperLightUnder ask = (WallpaperLightUnder)dlsym(RTLD_DEFAULT,
-			"_ZN8BPrivate11BDeskWindow19WallpaperLightUnderE5BRectPb");
+#if __GNUC__ == 2
+		// (32-bit Haiku: Tracker is a gcc2 program, with gcc2's names)
+		const char* symbol = "WallpaperLightUnder__Q28BPrivate11BDeskWindowG5BRectPb";
+		const char* desktopClass = "Q28BPrivate11BDeskWindow";
+#else
+		const char* symbol = "_ZN8BPrivate11BDeskWindow19WallpaperLightUnderE5BRectPb";
+		const char* desktopClass = "N8BPrivate11BDeskWindowE";
+#endif
+		static WallpaperLightUnder ask = (WallpaperLightUnder)dlsym(RTLD_DEFAULT, symbol);
 		bool light = false;
 		BRect area(Frame().left + 120, Frame().top + 12, Frame().right - 10, Frame().bottom - 6);
-		if (ask == NULL || strcmp(typeid(*Window()).name(), "N8BPrivate11BDeskWindowE") != 0
+		if (ask == NULL || strcmp(typeid(*Window()).name(), desktopClass) != 0
 			|| !ask(Window(), area, &light)) {
 			light = fWallpaper.LightUnder(Parent(), area);
 		}
@@ -554,15 +565,15 @@ private:
 		return bitmap;
 	}
 
-	const Colors*	fColors = &kOnDark;
+	const Colors*	fColors;
 	Wallpaper		fWallpaper;
-	BMessageRunner*	fRunner = NULL;
-	BBitmap*		fArt = NULL;
-	int64			fArtKey = 0;
+	BMessageRunner*	fRunner;
+	BBitmap*		fArt;
+	int64			fArtKey;
 	BString			fStation, fSong;
-	bool			fRunning = false, fPlaying = false, fPaused = false, fFavorite = false;
-	bool			fDraggingVolume = false, fMoving = false;
-	int32			fVolume = 75;
+	bool			fRunning, fPlaying, fPaused, fFavorite;
+	bool			fDraggingVolume, fMoving;
+	int32			fVolume;
 	BPoint			fGrab;
 };
 

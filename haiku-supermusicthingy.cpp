@@ -120,14 +120,13 @@ static size_t WriteCallback(void* contents, size_t size, size_t nmemb, void* use
 
 const std::string BASE_URL = "https://somafm.com/";
 
+#include "replicant/hsmt_desk.h"
+
 #ifdef USE_PROJECTM
 #include <image.h>
 #include <OS.h>
 #include <AL/al.h>
 #include <AL/alc.h>
-#ifndef IS_HAIKU_32BIT
-#include "replicant/hsmt_desk.h"
-#endif
 
 // Milkdrop auto-shuffle timer
 const uint32_t PRESET_DURATION = 30000;  // 30 Sec
@@ -7557,7 +7556,6 @@ void SuperMusicWindow::UpdateTrayState(bool enabled, bool hideWindow) {
 
 
 
-#ifndef IS_HAIKU_32BIT
 // In compact mode: a grip that is dragged to the desktop and becomes the mini player (vitruvian/desk_replicant.cpp) there.
 class DeskDragHandle : public BView {
 public:
@@ -7686,7 +7684,6 @@ static int64 DeskArt(BBitmap* art) {
     key = system_time();
     return key;
 }
-#endif
 
 
 SuperMusicWindow::SuperMusicWindow()
@@ -7855,9 +7852,7 @@ BLayoutBuilder::Group<>(fPlayerGroup, B_VERTICAL, 5)
             .Add(fquality)
             .AddStrut(6.0f * scale)
             .Add(fCompactModeRadio) 
-#ifndef IS_HAIKU_32BIT
             .Add(new DeskDragHandle())
-#endif
             .AddGlue()              
          .End()          
          .AddGlue(2)
@@ -10385,7 +10380,6 @@ void SuperMusicWindow::MessageReceived(BMessage* message)
             if (fSongView) fSongView->SetText("Stopped");
             break;
 
-#ifndef IS_HAIKU_32BIT
         case hsmt_desk::kAsk: {
             int idle = 1, paused = 0;
             if (mpv) {
@@ -10420,7 +10414,6 @@ void SuperMusicWindow::MessageReceived(BMessage* message)
                 save_config();
             break;
         }
-#endif
 
         case MSG_NOW_PLAYING_ASK: {
             BMessage answer(MSG_NOW_PLAYING);
@@ -10999,9 +10992,7 @@ public:
     	}
     	// -------------------------------------
 
-#ifndef IS_HAIKU_32BIT
     	DeskDragHandle::RegisterAddOn();   // for a mini player that is already on the desktop
-#endif
     	gGuiWindow = new SuperMusicWindow();      
     	gGuiWindow->Show();
     
@@ -11568,7 +11559,6 @@ extern "C" _EXPORT BArchivable* instantiate_tray_icon(BMessage* data) {
 
 void SuperMusicApp::MessageReceived(BMessage* message) { 
     switch (message->what) {
-#ifndef IS_HAIKU_32BIT
         case hsmt_desk::kAsk:
             if (gGuiWindow != nullptr)
                 BMessenger(gGuiWindow).SendMessage(message, message->ReturnAddress(), 0);
@@ -11579,7 +11569,6 @@ void SuperMusicApp::MessageReceived(BMessage* message) {
             if (gGuiWindow != nullptr)
                 gGuiWindow->PostMessage(message);
             break;
-#endif
         case MSG_NOW_PLAYING_ASK: {
             BWindow* win = WindowAt(0);
             if (win) {

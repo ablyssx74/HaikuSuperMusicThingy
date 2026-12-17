@@ -12,7 +12,7 @@ DUMMY_PC_PATH := $(shell pwd)/build/pkgconfig
 ENABLE_PROJECTM := ON
 REVISION = 1
 UPDATE_TARGET = HaikuSuperMusicThingyUpdateHelper
-# The desktop mini player: an add-on of its own, which Tracker loads (64-bit only)
+# The desktop mini player: an add-on of its own, which Tracker loads. On 32-bit Haiku Tracker is a gcc2 program, so it is built with gcc2.
 REPLICANT = SuperMusicReplicant.so
 
 # Forced dependencies
@@ -26,6 +26,7 @@ UNAME_M := $(shell uname -m)
 ifeq ($(UNAME_M), BePC)
     CXX = g++-x86
     TRAY_CXX = g++
+    REPLICANT_CXX = g++
     ARCH = x86_gcc2
     LIB_ARCH_DIR = /x86
     is32bit = _x86
@@ -37,6 +38,7 @@ ifeq ($(UNAME_M), BePC)
 else
     CXX = g++
     TRAY_CXX = g++
+    REPLICANT_CXX = g++ -std=c++17
     ARCH = x86_64
     LIB_ARCH_DIR = 
     DEFINES += -DUSE_SYSTRAY 
@@ -121,17 +123,13 @@ build_tray_lib:
 
 
 $(REPLICANT): replicant/desk_replicant.cpp replicant/hsmt_desk.h replicant/desk_replicant.rdef
-	$(CXX) -std=c++17 -O2 -Wall -Wno-multichar -shared -fPIC -I/boot/system/develop/headers -o $@ \
+	$(REPLICANT_CXX) -O2 -Wall -Wno-multichar -shared -fPIC -I/boot/system/develop/headers -o $@ \
 		replicant/desk_replicant.cpp -lbe -ltranslation
 	rc -o desk_replicant.rsrc replicant/desk_replicant.rdef
 	xres -o $@ desk_replicant.rsrc
 	mimeset -f $@
 
-ifneq ($(UNAME_M), BePC)
-package: $(REPLICANT)
-endif
-
-package: all $(UPDATE_TARGET)
+package: all $(UPDATE_TARGET) $(REPLICANT)
 	@[ -n "$(PACKAGE_DIR)" ] || { echo "PACKAGE_DIR is undefined"; exit 1; }
 	rm -rf "./$(PACKAGE_DIR)"
 	mkdir -p $(PACKAGE_DIR)
@@ -166,9 +164,7 @@ endif
 	cp $(NAME) $(PACKAGE_DIR)/apps/
 	mkdir -p $(PACKAGE_DIR)/data/$(NAME)
 	cp $(UPDATE_TARGET) $(PACKAGE_DIR)/data/$(NAME)/$(UPDATE_TARGET)
-ifneq ($(UNAME_M), BePC)
 	cp $(REPLICANT) $(PACKAGE_DIR)/data/$(NAME)/$(REPLICANT)
-endif
 	ln -s /system/apps/$(NAME) $(PACKAGE_DIR)/bin/$(NAME)
 	ln -s /system/apps/$(NAME) $(PACKAGE_DIR)/data/deskbar/menu/Applications/$(NAME)
 	package create -C $(PACKAGE_DIR) $(NAME)-$(VERSION)-$(REVISION)-$(ARCH).hpkg
