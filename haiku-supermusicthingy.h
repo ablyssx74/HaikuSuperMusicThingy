@@ -100,6 +100,7 @@ enum {
 	MSG_CFG_SYS_TRAY = 'stry',	
 	MSG_VOL_STEP_REQUEST = 'sdlv',
 	MSG_ACTIVATE_APP = 'atry',
+	MSG_TAB_SELECTED = 'tbsl',      // a tab was chosen (compact mode: size the window to it)
 	// the tray icon's tool tip: it asks what is playing, and is answered with "text"
 	MSG_NOW_PLAYING_ASK = 'npAs',
 	MSG_NOW_PLAYING = 'npTx',
@@ -135,6 +136,16 @@ enum {
 
 
 
+
+// A tab view that tells its window when a tab is chosen.
+class SMTTabView : public BTabView {
+public:
+	SMTTabView(const char* name) : BTabView(name) {}
+	void Select(int32 index) override {
+		BTabView::Select(index);
+		if (Window()) Window()->PostMessage(MSG_TAB_SELECTED);
+	}
+};
 
 class SuperMusicWindow : public BWindow {
 public:
