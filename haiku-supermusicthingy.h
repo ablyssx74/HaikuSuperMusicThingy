@@ -24,6 +24,7 @@
 #include <LayoutBuilder.h>
 #include <TabView.h>    
 #include <ListView.h>   
+#include <OutlineListView.h>
 #include <ScrollView.h> 
 #include <TextView.h> 
 #include <CheckBox.h>
@@ -47,6 +48,7 @@ struct Channel {
     std::string largeimage;
     std::string image;
     std::string url; 
+    std::string server;     // the name of the server it comes from (empty: SomaFM)
     std::set<std::string> supported_bitrates; 
     std::map<std::string, std::string> quality_map; 
 };
@@ -77,6 +79,12 @@ enum {
     MSG_ADD_FAV     = 'adfv', 
     MSG_DEL_FAV     = 'dlfv',
     MSG_PLAY_FAV    = 'plfv',
+    MSG_ART_STATE      = 'artv',
+    MSG_SERVER_ADD     = 'sadd',
+    MSG_SERVER_EDIT    = 'sedt',
+    MSG_SERVER_REMOVE  = 'srem',
+    MSG_SERVER_DATA    = 'sdat',
+    MSG_SERVER_EDIT_DONE = 'sedn',
     MSG_CFG_AUTO_SHUFFLE = 'c_as',
     MSG_CFG_ICON_SIZE = 'i_sz',
     MSG_TOGGLE_PRESETS = 'e_cv',
@@ -163,8 +171,15 @@ public:
     void 		 StopVisuals();
     void 		 ReallyStopVisuals();
     virtual 	 bool QuitRequested();
+#ifdef SMT_TRACE
+    virtual 	 void FrameResized(float width, float height);
+#endif
     void 		 PlayStation(const Channel& chan);
     void 		 PopulateStationList(); 
+    void 		 RebuildExternalServers();
+    void 		 StartServerLoad(int32 index);
+    void 		 ShowServerDialog(int32 index);
+    int32 		 SelectedServerIndex(bool* isServerRow);
     void 		 DownloadStationIcons(); 
     bool 		 shuffleFavsOnly;    
     BBitmap*     fAlbumArt;
@@ -274,7 +289,10 @@ private:
     BCheckBox*    fCompactModeConfig;
     BSlider*      fCoverSlider;
     void _SyncCompactCheckboxes(bool value);
-    BListView*    fStationList; 
+    BOutlineListView* fStationList; 
+    BButton*      fAddServerBtn;
+    bool          fNoArt = false;      // a station is playing that has no picture: the cover is left out
+    bool          fArtHidden = false;
     SongLabel*    fDescView;
     void 		  UpdateUI(); 
 	BSlider* 	  fEQSliders[15];

@@ -11,7 +11,7 @@ DEFINES = -DHSMT_VITRUVIAN -DUSE_SYSTRAY -DUSE_SDL2 -DUSE_GL -DUSE_PROJECTM -DAP
 
 all: $(OUT)/$(NAME) $(OUT)/SuperMusicTray.so $(OUT)/SuperMusicReplicant.so
 
-$(OUT)/$(NAME): haiku-supermusicthingy.cpp haiku-supermusicthingy.h icons.cpp vitruvian/hsmt_vos.h vitruvian/hsmt_desk.h $(NAME).rdef VERSION
+$(OUT)/$(NAME): haiku-supermusicthingy.cpp haiku-supermusicthingy.h servers.h icons.cpp vitruvian/hsmt_vos.h vitruvian/hsmt_desk.h $(NAME).rdef VERSION
 	mkdir -p $(OUT)
 	$(CXX) $(CXXFLAGS) $(DEFINES) $$(pkg-config --cflags vos mpv libcurl sdl2 openal) -I$(PROJECTM)/include \
 		haiku-supermusicthingy.cpp icons.cpp -o $@ -L$(PROJECTM)/lib -Wl,-rpath,$(LIBDIR) -lprojectM-4 \

@@ -103,6 +103,9 @@
 // Local Application Project Headers
 // ====================================================================
 #include "haiku-supermusicthingy.h"
+#include "servers.h"
+#include <TextControl.h>
+#include <Alert.h>
 #include "icons.h"
 
 
@@ -928,9 +931,19 @@ void fetch_channels() {
 
 
 
-class StationItem : public BListItem {
+// A row of the Stations tree: a server, or a station of one.
+class SMTRow : public BListItem {
 public:
-    StationItem(Channel chan) : BListItem(), fChannel(chan), fIcon(nullptr) {}
+    SMTRow(uint32 level, bool expanded, bool isServer)
+        : BListItem(level, expanded), fIsServer(isServer) {}
+    bool IsServer() const { return fIsServer; }
+private:
+    bool fIsServer;
+};
+
+class StationItem : public SMTRow {
+public:
+    StationItem(Channel chan, uint32 level = 0) : SMTRow(level, true, false), fChannel(chan), fIcon(nullptr) {}
 
     virtual ~StationItem() {
         delete fIcon;
@@ -1007,6 +1020,63 @@ virtual void Update(BView* owner, const BFont* font) override {
 private:
     Channel fChannel;
     BBitmap* fIcon; 
+};
+
+// A server in the Stations tree. fIndex: its place in gServers, -1 for SomaFM (built in).
+class ServerItem : public SMTRow {
+public:
+    ServerItem(const std::string& name, int32 index, const std::string& note)
+        : SMTRow(0, true, true), fName(name), fIndex(index), fNote(note) {}
+
+    int32 ServerIndex() const { return fIndex; }
+    const std::string& Name() const { return fName; }
+
+    virtual void DrawItem(BView* owner, BRect frame, bool complete) override {
+        rgb_color bgColor = owner->ViewColor();
+        rgb_color textColor = owner->HighColor();
+        if ((bgColor.red + bgColor.green + bgColor.blue) / 3 < 128 &&
+            (textColor.red + textColor.green + textColor.blue) / 3 < 128) {
+            textColor = {255, 255, 255, 255};
+        }
+        if (IsSelected()) {
+            bgColor = ui_color(B_LIST_SELECTED_BACKGROUND_COLOR);
+            textColor = ui_color(B_LIST_SELECTED_ITEM_TEXT_COLOR);
+        }
+        owner->SetLowColor(bgColor);
+        owner->FillRect(frame, B_SOLID_LOW);
+        owner->SetDrawingMode(B_OP_OVER);
+        owner->SetHighColor(textColor);
+        BFont bold(be_bold_font);
+        owner->SetFont(&bold);
+        font_height fh;
+        bold.GetHeight(&fh);
+        float baseline = frame.top + (frame.Height() + fh.ascent - fh.descent) / 2;
+        owner->MovePenTo(frame.left + 4, baseline);
+        owner->DrawString(fName.c_str());
+        float nameWidth = bold.StringWidth(fName.c_str());
+        if (!fNote.empty()) {
+            owner->SetFont(be_plain_font);
+            rgb_color noteColor = textColor;
+            noteColor.alpha = 160;
+            owner->SetDrawingMode(B_OP_ALPHA);
+            owner->SetHighColor(noteColor);
+            owner->MovePenTo(frame.left + 4 + nameWidth + 12, baseline);
+            BString note(fNote.c_str());
+            owner->TruncateString(&note, B_TRUNCATE_END, frame.Width() - nameWidth - 24);
+            owner->DrawString(note.String());
+        }
+        owner->SetDrawingMode(B_OP_COPY);
+        owner->SetFont(be_plain_font);
+    }
+
+    virtual void Update(BView* owner, const BFont* font) override {
+        SetHeight(30.0);
+    }
+
+private:
+    std::string fName;
+    int32 fIndex;
+    std::string fNote;
 };
 
 
@@ -1131,12 +1201,88 @@ private:
 };
 
 
+// The Stations tree: SomaFM first (built in, open), then the servers the user added (closed until opened).
 void SuperMusicWindow::PopulateStationList() {
     fStationList->MakeEmpty(); 
+    ServerItem* soma = new ServerItem("SomaFM", -1, "");
+    fStationList->AddItem(soma);
     for (const auto& chan : channels) {
-        fStationList->AddItem(new StationItem(chan));
+        fStationList->AddItem(new StationItem(chan, 1));
     }
+    RebuildExternalServers();
 }
+
+
+// The servers after SomaFM: taken out and made again from gServers. (The rows that were taken out are not deleted: the
+// icon thread may still hold one for a moment. They are few.)
+void SuperMusicWindow::RebuildExternalServers() {
+    const int32 somaBlock = 1 + (int32)channels.size();
+    // remember which servers were open
+    for (int32 i = somaBlock; i < fStationList->FullListCountItems(); i++) {
+        SMTRow* row = static_cast<SMTRow*>(fStationList->FullListItemAt(i));
+        if (row != nullptr && row->IsServer()) {
+            const std::string& rowName = static_cast<ServerItem*>(row)->Name();
+            for (size_t g = 0; g < gServers.size(); g++)
+                if (gServers[g].name == rowName) gServers[g].expanded = row->IsExpanded();
+        }
+    }
+    while (fStationList->FullListCountItems() > somaBlock) {
+        BListItem* last = fStationList->FullListItemAt(fStationList->FullListCountItems() - 1);
+        if (last == nullptr || !fStationList->RemoveItem(last)) break;
+    }
+    std::vector<ServerItem*> toClose;
+    for (int32 s = 0; s < (int32)gServers.size(); s++) {
+        const StationServer& srv = gServers[s];
+        std::string note = srv.status;
+        if (note.empty() && srv.loaded) {
+            char buf[48];
+            snprintf(buf, sizeof(buf), "%d stations", (int)srv.stations.size());
+            note = buf;
+        }
+        ServerItem* row = new ServerItem(srv.name, s, note);
+        fStationList->AddItem(row);
+        for (const auto& chan : srv.stations) fStationList->AddItem(new StationItem(chan, 1));
+        if (!srv.expanded) toClose.push_back(row);
+    }
+    for (ServerItem* row : toClose) fStationList->Collapse(row);
+    fStationList->Invalidate();
+}
+
+
+// Loads the stations of server number index in a thread of its own; the answer comes as MSG_SERVER_DATA.
+void SuperMusicWindow::StartServerLoad(int32 index) {
+    if (index < 0 || index >= (int32)gServers.size()) return;
+    gServers[index].status = "Loading...";
+    gServers[index].loaded = false;
+    StationServer copy = gServers[index];
+    BMessenger target(this);
+    std::thread([copy, target]() {
+        std::vector<Channel>* stations = new std::vector<Channel>();
+        std::string error;
+        bool ok = ServersLoad(copy, *stations, error);
+        BMessage reply(MSG_SERVER_DATA);
+        reply.AddString("name", copy.name.c_str());
+        reply.AddString("value", copy.value.c_str());
+        reply.AddBool("ok", ok);
+        reply.AddString("error", error.c_str());
+        reply.AddPointer("stations", stations);
+        if (target.SendMessage(&reply) != B_OK) delete stations;
+    }).detach();
+}
+
+
+// The server of the selected row: its number in gServers (-1 for SomaFM, or no server row selected).
+int32 SuperMusicWindow::SelectedServerIndex(bool* isServerRow) {
+    if (isServerRow) *isServerRow = false;
+    int32 sel = fStationList ? fStationList->CurrentSelection() : -1;
+    if (sel < 0) return -1;
+    SMTRow* row = static_cast<SMTRow*>(fStationList->ItemAt(sel));
+    if (row == nullptr || !row->IsServer()) return -1;
+    if (isServerRow) *isServerRow = true;
+    return static_cast<ServerItem*>(row)->ServerIndex();
+}
+
+
 
 #ifdef HSMT_VITRUVIAN
 // Vitruvian's BListView times a double click against system_time(), which its events' "when" does not count in, so it never
@@ -1187,6 +1333,153 @@ public:
         }
     }
 };
+
+// The Stations tree: SomaFM and the servers the user added. A double click plays a station, or opens/closes a server;
+// the secondary button offers Edit, Remove and Add server.
+class StationOutline : public BOutlineListView {
+public:
+    StationOutline(const char* name) : BOutlineListView(name) {}
+
+    virtual void MouseDown(BPoint where) override {
+        BMessage* msg = Window()->CurrentMessage();
+        int32 buttons = msg->GetInt32("buttons", 0);
+        int32 index = IndexOf(where);
+
+        if ((buttons & B_SECONDARY_MOUSE_BUTTON) != 0) {
+            if (index >= 0) Select(index);
+            BPopUpMenu* menu = new BPopUpMenu("station_context_menu", false, false);
+            SMTRow* row = index >= 0 ? static_cast<SMTRow*>(ItemAt(index)) : nullptr;
+            if (row != nullptr && row->IsServer() && static_cast<ServerItem*>(row)->ServerIndex() >= 0) {
+                menu->AddItem(new BMenuItem("Edit server" B_UTF8_ELLIPSIS, new BMessage(MSG_SERVER_EDIT)));
+                menu->AddItem(new BMenuItem("Remove server", new BMessage(MSG_SERVER_REMOVE)));
+                menu->AddSeparatorItem();
+            }
+            menu->AddItem(new BMenuItem("Add server" B_UTF8_ELLIPSIS, new BMessage(MSG_SERVER_ADD)));
+            menu->SetTargetForItems(Window());
+            menu->Go(ConvertToScreen(where), true, true, true);
+            return;
+        }
+#ifdef HSMT_VITRUVIAN
+        // Vitruvian's BListView times a double click against system_time(), which its events' "when" does not count
+        // in, so it never sees one: count it here (see AppListView).
+        if (msg->GetInt32("clicks", 1) == 2 && (buttons & B_PRIMARY_MOUSE_BUTTON) != 0
+                && index >= 0 && index == CurrentSelection()) {
+            Invoke();
+            return;
+        }
+#endif
+        BOutlineListView::MouseDown(where);
+    }
+};
+
+
+// Adds or changes a server of the Stations tree. OK sends MSG_SERVER_EDIT_DONE (index, name, kind, value) to the target.
+class ServerEditWindow : public BWindow {
+public:
+    ServerEditWindow(BMessenger target, int32 index, const StationServer* server)
+        : BWindow(BRect(0, 0, 10, 10), index < 0 ? "Add server" : "Edit server", B_TITLED_WINDOW_LOOK,
+            B_MODAL_APP_WINDOW_FEEL, B_NOT_ZOOMABLE | B_NOT_RESIZABLE | B_AUTO_UPDATE_SIZE_LIMITS),
+          fTarget(target), fIndex(index), fKind("icecast")
+    {
+        if (server != nullptr) fKind = server->kind;
+        fName = new BTextControl("name", "Name:", server ? server->name.c_str() : "", nullptr);
+        fValue = new BTextControl("value", "Address:", server ? server->value.c_str() : "", nullptr);
+        fKindMenu = new BPopUpMenu("kind");
+        const char* kinds[] = { "icecast", "playlist", "radiobrowser" };
+        for (int i = 0; i < 3; i++) {
+            BMessage* m = new BMessage('skch');
+            m->AddString("kind", kinds[i]);
+            BMenuItem* item = new BMenuItem(ServersKindLabel(kinds[i]).c_str(), m);
+            if (fKind == kinds[i]) item->SetMarked(true);
+            fKindMenu->AddItem(item);
+        }
+        BMenuField* kindField = new BMenuField("kindField", "Kind:", fKindMenu);
+        fHint = new BStringView("hint", "");
+        fHint->SetFont(be_plain_font);
+        _UpdateHint();
+        BButton* ok = new BButton("ok", "OK", new BMessage('sok '));
+        ok->MakeDefault(true);
+        BButton* cancel = new BButton("cancel", "Cancel", new BMessage(B_QUIT_REQUESTED));
+        BLayoutBuilder::Group<>(this, B_VERTICAL, B_USE_DEFAULT_SPACING)
+            .SetInsets(B_USE_WINDOW_INSETS)
+            .Add(fName)
+            .Add(kindField)
+            .Add(fValue)
+            .Add(fHint)
+            .AddGroup(B_HORIZONTAL)
+                .AddGlue()
+                .Add(cancel)
+                .Add(ok)
+            .End()
+        .End();
+        fValue->SetExplicitMinSize(BSize(be_plain_font->StringWidth("M") * 40, B_SIZE_UNSET));
+        CenterOnScreen();
+        fName->MakeFocus(true);
+    }
+
+    virtual void MessageReceived(BMessage* message) override {
+        switch (message->what) {
+            case 'skch': {
+                const char* kind = nullptr;
+                if (message->FindString("kind", &kind) == B_OK) fKind = kind;
+                _UpdateHint();
+                break;
+            }
+            case 'sok ': {
+                BString name(fName->Text()), value(fValue->Text());
+                name.Trim();
+                value.Trim();
+                if (name.Length() == 0 || value.Length() == 0) {
+                    (new BAlert("", "Give the server a name and an address.", "OK"))->Go();
+                    break;
+                }
+                BMessage done(MSG_SERVER_EDIT_DONE);
+                done.AddInt32("index", fIndex);
+                done.AddString("name", name.String());
+                done.AddString("kind", fKind.c_str());
+                done.AddString("value", value.String());
+                fTarget.SendMessage(&done);
+                PostMessage(B_QUIT_REQUESTED);
+                break;
+            }
+            default:
+                BWindow::MessageReceived(message);
+        }
+    }
+
+private:
+    void _UpdateHint() {
+        const char* label = "Address:";
+        const char* hint = "";
+        if (fKind == "icecast") {
+            label = "Server address:";
+            hint = "For example https://radio.example.com:8000 (its status-json.xsl lists the streams).";
+        } else if (fKind == "playlist") {
+            label = "Playlist address:";
+            hint = "The address of an .m3u or .pls file: each entry becomes a station.";
+        } else {
+            label = "Search:";
+            hint = "A tag such as news or jazz, or name:word to search the names (radio-browser.info).";
+        }
+        fValue->SetLabel(label);
+        fHint->SetText(hint);
+    }
+
+    BMessenger fTarget;
+    int32 fIndex;
+    std::string fKind;
+    BTextControl* fName;
+    BTextControl* fValue;
+    BPopUpMenu* fKindMenu;
+    BStringView* fHint;
+};
+
+
+void SuperMusicWindow::ShowServerDialog(int32 index) {
+    const StationServer* srv = (index >= 0 && index < (int32)gServers.size()) ? &gServers[index] : nullptr;
+    (new ServerEditWindow(BMessenger(this), index, srv))->Show();
+}
+
 
 class PresetListView : public BListView {
 public:
@@ -5995,7 +6288,7 @@ void SuperMusicWindow::DoDownloadLoop() {
 
     int32 mainCount = 0;
     if (Lock()) {
-        mainCount = fStationList->CountItems();
+        mainCount = fStationList->FullListCountItems();
         Unlock();
     }
 
@@ -6005,7 +6298,8 @@ void SuperMusicWindow::DoDownloadLoop() {
 
         StationItem* mainItem = nullptr;
         if (Lock()) {
-            mainItem = (StationItem*)fStationList->ItemAt(i);
+            SMTRow* row = static_cast<SMTRow*>(fStationList->FullListItemAt(i));
+            if (row != nullptr && !row->IsServer()) mainItem = (StationItem*)row;
             Unlock();
         }
         if (!mainItem) continue;
@@ -6018,7 +6312,7 @@ void SuperMusicWindow::DoDownloadLoop() {
         if (Lock()) {
             if (fIconCache.count(chan.id) > 0) {
                 mainItem->SetIcon(new BBitmap(fIconCache[chan.id]));
-                fStationList->InvalidateItem(i);
+                fStationList->Invalidate();
                 
                 for (int32 j = 0; j < fFavList->CountItems(); j++) {
                     StationItem* favItem = (StationItem*)fFavList->ItemAt(j);
@@ -6056,7 +6350,7 @@ void SuperMusicWindow::DoDownloadLoop() {
                         if (icon && icon->InitCheck() == B_OK) {
                             fIconCache[chan.id] = new BBitmap(icon);                         
                             mainItem->SetIcon(icon);
-                            fStationList->InvalidateItem(i); 
+                            fStationList->Invalidate(); 
 
                             for (int32 j = 0; j < fFavList->CountItems(); j++) {
                                 StationItem* favItem = (StationItem*)fFavList->ItemAt(j);
@@ -6388,6 +6682,7 @@ void init_mpv() {
 
     
 std::string get_quality_url(const Channel& ch) {
+    if (!ch.server.empty()) return ch.url;     // a station of another server: its own address
     if (ch.supported_bitrates.count(cfg.quality)) {
         if (cfg.quality == "320k") return BASE_URL + ch.id + "320.pls";
         if (cfg.quality == "256k") return BASE_URL + ch.id + "256.pls";
@@ -6429,6 +6724,40 @@ std::string get_bitrate_text() {
 }
 
 
+// What a favorite is written as in favorites.txt: SomaFM's playlist address (as always), or, for a station of another
+// server, its stream address, a tab and its name.
+static std::string favorite_key(const Channel& ch) {
+    if (ch.server.empty()) return BASE_URL + ch.id + ".pls";
+    return ch.url + "\t" + ch.title;
+}
+
+// The station that is playing: SomaFM's by name, another server's by its address (the id).
+static bool find_current_channel(Channel& out) {
+    for (const auto& ch : channels) {
+        if (ch.title == currentStation) { out = ch; return true; }
+    }
+    for (const auto& srv : gServers) {
+        for (const auto& ch : srv.stations) {
+            if (ch.id == currentStationID && ch.title == currentStation) { out = ch; return true; }
+        }
+    }
+    return false;
+}
+
+// A favorite of another server, read from a line of favorites.txt (url TAB name). False: it is a SomaFM line.
+static bool favorite_from_line(const std::string& line, Channel& out) {
+    size_t tab = line.find('\t');
+    if (tab == std::string::npos) return false;
+    out = Channel();
+    out.url = line.substr(0, tab);
+    out.title = line.substr(tab + 1);
+    out.id = out.url;
+    out.desc = out.url;
+    out.server = "favorite";
+    return true;
+}
+
+
 // Save Station to favorites
 void save_favorite() {
     std::string home = getenv("HOME") ? getenv("HOME") : ".";
@@ -6437,11 +6766,9 @@ void save_favorite() {
     mkdir(dir.c_str(), 0755);
     std::string currentUrl = "";
     
-    for (const auto& ch : channels) {
-        if (ch.title == currentStation) {
-            currentUrl = BASE_URL + ch.id + ".pls";
-            break;
-        }
+    {
+        Channel current;
+        if (find_current_channel(current)) currentUrl = favorite_key(current);
     }
 
     if (currentUrl.empty()) {
@@ -6480,6 +6807,33 @@ void play_favorite() {
     if (favs.empty()) return;
 
     std::string favUrl = favs[rand() % favs.size()];
+
+    {
+        Channel ext;
+        if (favorite_from_line(favUrl, ext)) {
+            currentStation = ext.title;
+            currentStationID = ext.id;
+            currentDesc = ext.desc;
+            currentListeners = "";
+            currentAlbumArtUrl = "";
+            fade_volume(mpv, 0, 250);
+            if (gGuiWindow) {
+                BMessage artState(MSG_ART_STATE);
+                artState.AddBool("noart", true);
+                gGuiWindow->PostMessage(&artState);
+            }
+            currentSong = "Loading Favorite...";
+            if (gGuiWindow && gGuiWindow->Lock()) {
+                gGuiWindow->fAlbumArt = nullptr;
+                if (gGuiWindow->fArtView) ((AlbumArtView*)gGuiWindow->fArtView)->SetBitmap(nullptr);
+                gGuiWindow->UpdateStatus(currentDesc.c_str(), currentSong.c_str());
+                gGuiWindow->Unlock();
+            }
+            const char *extCmd[] = {"loadfile", ext.url.c_str(), NULL};
+            mpv_command(mpv, extCmd);
+            return;
+        }
+    }
     
     size_t lastSlash = favUrl.find_last_of('/');
     size_t lastDot = favUrl.find_last_of('.');
@@ -6496,6 +6850,11 @@ void play_favorite() {
             currentAlbumArtUrl = ch.largeimage;
 
             finalUrl = get_quality_url(ch); 
+            if (gGuiWindow) {
+                BMessage artState(MSG_ART_STATE);
+                artState.AddBool("noart", false);
+                gGuiWindow->PostMessage(&artState);
+            }
 
             if (!currentAlbumArtUrl.empty() && gGuiWindow) {
                 if (gGuiWindow->Lock()) {
@@ -6543,13 +6902,25 @@ void SuperMusicWindow::PlayStation(const Channel& chan) {
     currentDesc = chan.desc;
     currentListeners = chan.listeners;
     currentAlbumArtUrl = chan.largeimage;
+    {
+        BMessage artState(MSG_ART_STATE);
+        artState.AddBool("noart", currentAlbumArtUrl.empty());
+        PostMessage(&artState);
+    }
     
     if (Lock()) {
        fDescView->SetText(currentDesc.c_str());
         Unlock();
     }
     
-    if (!currentAlbumArtUrl.empty()) {
+    if (currentAlbumArtUrl.empty()) {
+        // a station without a picture (another server's): do not keep the last one's
+        if (Lock()) {
+            fAlbumArt = nullptr;
+            if (fArtView) ((AlbumArtView*)fArtView)->SetBitmap(nullptr);
+            Unlock();
+        }
+    } else {
         if (fArtCache.count(currentStationID) > 0) {
             if (Lock()) {
                 fAlbumArt = fArtCache[currentStationID];
@@ -6585,18 +6956,10 @@ void SuperMusicWindow::PlayStation(const Channel& chan) {
 }
 
 
-// Delete Station from favorites
-void delete_favorite() {
+// Delete a favorite (its line in favorites.txt, see favorite_key)
+void delete_favorite_key(const std::string& currentUrl) {
     std::string home = getenv("HOME") ? getenv("HOME") : ".";
     std::string path = home + "/config/settings/SuperMusicThingy/favorites.txt";
-    std::string currentUrl = "";
-    
-    for (const auto& ch : channels) {
-        if (ch.title == currentStation) {
-            currentUrl = BASE_URL + ch.id + ".pls";
-            break;
-        }
-    }
 
     if (currentUrl.empty()) return;
     
@@ -6622,6 +6985,12 @@ void delete_favorite() {
     }
 }
 
+// Delete the station that is playing from the favorites
+void delete_favorite() {
+    Channel current;
+    if (find_current_channel(current)) delete_favorite_key(favorite_key(current));
+}
+
     
 void play_random() {
     if (channels.empty()) return;
@@ -6635,6 +7004,11 @@ void play_random() {
     currentListeners = chan.listeners;
     currentSong = "Buffering...";
     currentAlbumArtUrl = chan.largeimage;
+    if (gGuiWindow) {
+        BMessage artState(MSG_ART_STATE);
+        artState.AddBool("noart", false);
+        gGuiWindow->PostMessage(&artState);
+    }
 
     if (!currentAlbumArtUrl.empty() && gGuiWindow) {
         if (gGuiWindow->Lock()) {          
@@ -6673,11 +7047,9 @@ bool is_favorite() {
     path.Append("SuperMusicThingy/favorites.txt");    
     std::ifstream infile(path.Path());
     std::string currentUrl = "";
-    for(const auto& ch : channels) {
-        if(ch.title == currentStation) {
-            currentUrl = BASE_URL + ch.id + ".pls";
-            break;
-        }
+    {
+        Channel current;
+        if (find_current_channel(current)) currentUrl = favorite_key(current);
     }
 
     if (currentUrl.empty()) return false;
@@ -8044,7 +8416,7 @@ BLayoutBuilder::Group<>(fPlayerGroup, B_VERTICAL, 5)
     // Set container color to prevent bleed-through
     fStationGroup->SetViewColor(ui_color(B_LIST_BACKGROUND_COLOR));
     
-    fStationList = new AppListView("station_list");
+    fStationList = new StationOutline("station_list");
     fStationList->SetInvocationMessage(new BMessage(MSG_PLAY_STATION)); 
     
     // 1. Change to B_NO_BORDER to kill the light ghost lines
@@ -8058,9 +8430,15 @@ BLayoutBuilder::Group<>(fPlayerGroup, B_VERTICAL, 5)
         sb->SetViewColor(ui_color(B_LIST_BACKGROUND_COLOR));
     }
 
-    BLayoutBuilder::Group<>(fStationGroup, B_VERTICAL, 0)
+    fAddServerBtn = new BButton("add_server", "Add server" B_UTF8_ELLIPSIS, new BMessage(MSG_SERVER_ADD));
+
+    BLayoutBuilder::Group<>(fStationGroup, B_VERTICAL, 6)
         .SetInsets(10)
         .Add(stationScroll) 
+        .AddGroup(B_HORIZONTAL, 0)
+            .AddGlue()
+            .Add(fAddServerBtn)
+        .End()
     .End();
 
 
@@ -8580,8 +8958,15 @@ BLayoutBuilder::Group<>(fConfigGroup, B_VERTICAL, 0)
     // --- INSTANTIATE THE NEW BACKGROUND FOOTER VIEW ---
     SnowyFooterView* animatedFooterBackground = new SnowyFooterView("animated_bottom");
     
-    animatedFooterBackground->SetExplicitMinSize(BSize(B_SIZE_UNSET, 250.0f));
-    animatedFooterBackground->SetExplicitMaxSize(BSize(B_SIZE_UNSET, 250.0f));
+    // Leaf views answer "how wide do you want to be" with their current width: stretched by the compact window
+    // (1000+ px) they kept that width and made the window blow up. Give them their own sizes.
+    animatedFooterBackground->SetExplicitMinSize(BSize(100.0f, 250.0f));
+    animatedFooterBackground->SetExplicitPreferredSize(BSize(300.0f, 250.0f));
+    animatedFooterBackground->SetExplicitMaxSize(BSize(B_SIZE_UNLIMITED, 250.0f));
+    creditCrawler->SetExplicitMinSize(BSize(100.0f, 100.0f));
+    creditCrawler->SetExplicitPreferredSize(BSize(300.0f, 150.0f));
+    creditCrawler->SetExplicitMaxSize(BSize(B_SIZE_UNLIMITED, B_SIZE_UNLIMITED));
+    animatedHeaderBackground->SetExplicitPreferredSize(BSize(300.0f, B_SIZE_UNSET));
 
     // --- ASSEMBLE MASTER TAB CONTAINER ---
     BLayoutBuilder::Group<>(fAboutGroup, B_VERTICAL, 0)
@@ -8615,6 +9000,11 @@ BLayoutBuilder::Group<>(fConfigGroup, B_VERTICAL, 0)
         .Add(fTabView)
     .End();
     
+    {
+        const char* homeEnv = getenv("HOME");
+        ServersRead(homeEnv ? homeEnv : ".");
+    }
+    for (int32 s = 0; s < (int32)gServers.size(); s++) StartServerLoad(s);
     PopulateStationList();   
     UpdateFavButtons();
     DownloadStationIcons();    
@@ -8872,11 +9262,7 @@ void SuperMusicWindow::MessageReceived(BMessage* message)
     			if (index >= 0) {
         			StationItem* item = (StationItem*)fFavList->ItemAt(index);
         			if (item) {           
-            			std::string stationToDelete = item->GetChannel().title;
-            			std::string savedCurrent = currentStation;
-            			currentStation = stationToDelete;
-            			delete_favorite(); 
-            			currentStation = savedCurrent;
+            			delete_favorite_key(favorite_key(item->GetChannel()));
             			RefreshFavorites();
             			UpdateFavButtons();
         			}
@@ -9345,6 +9731,8 @@ void SuperMusicWindow::MessageReceived(BMessage* message)
 
 			// Track if this pass is an intentional structural mode transition (Normal <-> Compact)
 			bool isRealModeTransition = false;
+			// the cover was left out (a station without a picture): the window keeps its size, what is left fills it
+			bool keepWindowSize = message->GetBool("keep_size", false);
 
 			if (forceFindStatus == B_OK) {
 				if (cfg.compactMode != forcedState) isRealModeTransition = true;
@@ -10153,7 +10541,28 @@ void SuperMusicWindow::MessageReceived(BMessage* message)
 			
 			if (fquality)       fquality->Show();
 			if (fListenersView) fListenersView->Show();
-			
+
+			// A playing station without a picture: no cover (and no "Press Play or Shuffle"); the title, the description and
+			// the spectrum use the room it had.
+			if (fArtView) {
+				if (fNoArt && !fArtHidden) { fArtView->Hide(); fArtHidden = true; }
+				else if (!fNoArt && fArtHidden) { fArtView->Show(); fArtHidden = false; }
+			}
+			if (fNoArt) {
+				if (fSpectrum) {
+					fSpectrum->SetExplicitMinSize(BSize(60 * scale, 50 * scale));
+					fSpectrum->SetExplicitMaxSize(BSize(B_SIZE_UNLIMITED, B_SIZE_UNLIMITED));
+					fSpectrum->SetExplicitPreferredSize(BSize(B_SIZE_UNSET, B_SIZE_UNSET));
+				}
+				if (fCompactSpectrumWrapper) {
+					fCompactSpectrumWrapper->SetExplicitMinSize(BSize(B_SIZE_UNSET, B_SIZE_UNSET));
+					fCompactSpectrumWrapper->SetExplicitMaxSize(BSize(B_SIZE_UNLIMITED, B_SIZE_UNLIMITED));
+					fCompactSpectrumWrapper->SetExplicitPreferredSize(BSize(B_SIZE_UNSET, B_SIZE_UNSET));
+				}
+				if (fMetaAndSpectrumStack && (uintptr_t)fMetaAndSpectrumStack > 0x1000) {
+					fMetaAndSpectrumStack->SetExplicitMaxSize(BSize(B_SIZE_UNLIMITED, B_SIZE_UNLIMITED));
+				}
+			}
 		
 			if (fSpectrum) {
 				if (cfg.showSpectrumVisuals && cfg.eqEnabled) fSpectrum->Show(); else fSpectrum->Hide();
@@ -10165,7 +10574,7 @@ void SuperMusicWindow::MessageReceived(BMessage* message)
 			if (LockLooper()) {
 				this->SetSizeLimits(0, B_SIZE_UNLIMITED, 0, B_SIZE_UNLIMITED);
 				this->Layout(true); 
-				this->ResizeToPreferred(); 
+				if (!keepWindowSize) this->ResizeToPreferred(); 
 				UnlockLooper();
 			}
 			
@@ -10227,16 +10636,34 @@ void SuperMusicWindow::MessageReceived(BMessage* message)
 				if (cfg.debugEnable) printf("[DEBUG] Computed Master Layout Preferred Size - Width: %.2f, Height: %.2f\n", preferred.width, preferred.height);
 				
 				// Update the window dimensions to match the updated calculations
-				this->ResizeTo(preferred.width, preferred.height);
-				
-				if (cfg.debugEnable) printf("[DEBUG] Triggering ResizeWindowToFit()...\n");
-				this->ResizeWindowToFit();
+				if (!keepWindowSize) {
+					this->ResizeTo(preferred.width, preferred.height);
+					
+					if (cfg.debugEnable) printf("[DEBUG] Triggering ResizeWindowToFit()...\n");
+					this->ResizeWindowToFit();
+				}
 				
 				// 5. Force the window server to lock the new limits down safely
 				this->UpdateSizeLimits();
 				
 				UnlockLooper();
 				if (cfg.debugEnable) printf("[DEBUG] Looper Lock Sequence Pass 2 completed.\n");
+#ifdef SMT_TRACE
+				{
+					BView* v[] = { fPlayerGroup, fStationGroup, fFavGroup, fConfigGroup, fAboutGroup, fTabView, fMetaAndSpectrumStack, fCompactSpectrumWrapper, fSpectrum, fArtView, fControlStack, fNormalControlsWrapper, fCompactControlsWrapper, fDescView, fSongView, fRightSideControlGroup };
+					const char* n[] = { "player", "stations", "fav", "config", "about", "tabview", "metastack", "compactspec", "spectrum", "art", "controlstack", "normalctl", "compactctl", "desc", "song", "rightctl" };
+					for (int i = 0; i < 16; i++) {
+						if (v[i] == nullptr) continue;
+						BSize mn = v[i]->MinSize(), pf = v[i]->PreferredSize();
+						fprintf(stderr, "[trace]   %-13s min=%.0fx%.0f pref=%.0fx%.0f hidden=%d parent=%p\n", n[i], mn.width, mn.height, pf.width, pf.height, (int)v[i]->IsHidden(v[i]), (void*)v[i]->Parent());
+					}
+				}
+#endif
+#ifdef SMT_TRACE
+				fprintf(stderr, "[trace] COMPACTM pass done compact=%d transition=%d frame=%.0fx%.0f preferred=%.0fx%.0f sel=%d\n",
+					(int)cfg.compactMode, (int)isRealModeTransition, Frame().Width(), Frame().Height(), preferred.width, preferred.height,
+					fTabView ? (int)fTabView->Selection() : -1);
+#endif
 			}
 			
 			break;
@@ -10465,12 +10892,18 @@ void SuperMusicWindow::MessageReceived(BMessage* message)
 		case MSG_PLAY_STATION: {
     		int32 index = fStationList->CurrentSelection();
     		if (index >= 0) {
-        		StationItem* item = (StationItem*)fStationList->ItemAt(index);
+        		SMTRow* row = static_cast<SMTRow*>(fStationList->ItemAt(index));
+        		if (row != nullptr && row->IsServer()) {
+        			// a server: open or close it
+        			if (row->IsExpanded()) fStationList->Collapse(row); else fStationList->Expand(row);
+        			break;
+        		}
+        		StationItem* item = (StationItem*)row;
         		if (item) {
             		this->PlayStation(item->GetChannel()); 
 
                 	BString lStr("Listeners: ");
-                	lStr << currentListeners.c_str();
+                	if (!currentListeners.empty()) lStr << currentListeners.c_str(); else lStr << "-";
                 	if (fListenersView) fListenersView->SetText(lStr.String());
                 	
                 	Channel chan = item->GetChannel();
@@ -10492,6 +10925,102 @@ void SuperMusicWindow::MessageReceived(BMessage* message)
         		}
     		}
     		break;
+		}
+
+		case MSG_ART_STATE: {
+			bool noArt = message->GetBool("noart", false);
+			if (noArt != fNoArt) {
+				fNoArt = noArt;
+				// a pure layout pass; when the cover goes the window keeps its size, when it comes back the window grows
+				BMessage refresh(MSG_COMPACTM_CHANGED);
+				refresh.AddBool("keep_size", noArt);
+				PostMessage(&refresh);
+			}
+			break;
+		}
+
+		case MSG_SERVER_ADD: {
+			ShowServerDialog(-1);
+			break;
+		}
+
+		case MSG_SERVER_EDIT: {
+			bool isServerRow = false;
+			int32 idx = SelectedServerIndex(&isServerRow);
+			if (isServerRow && idx >= 0) ShowServerDialog(idx);
+			break;
+		}
+
+		case MSG_SERVER_REMOVE: {
+			bool isServerRow = false;
+			int32 idx = SelectedServerIndex(&isServerRow);
+			if (!isServerRow || idx < 0 || idx >= (int32)gServers.size()) break;
+			BString text("Remove the server ");
+			text << "\"" << gServers[idx].name.c_str() << "\" from the list?";
+			BAlert* alert = new BAlert("", text.String(), "Cancel", "Remove", nullptr, B_WIDTH_AS_USUAL, B_WARNING_ALERT);
+			alert->SetShortcut(0, B_ESCAPE);
+			if (alert->Go() != 1) break;
+			gServers.erase(gServers.begin() + idx);
+			const char* homeEnv = getenv("HOME");
+			ServersSave(homeEnv ? homeEnv : ".");
+			RebuildExternalServers();
+			break;
+		}
+
+		case MSG_SERVER_EDIT_DONE: {
+			int32 idx = -1;
+			const char *name = nullptr, *kind = nullptr, *value = nullptr;
+			if (message->FindInt32("index", &idx) != B_OK || message->FindString("name", &name) != B_OK
+					|| message->FindString("kind", &kind) != B_OK || message->FindString("value", &value) != B_OK)
+				break;
+			// the rows are remembered by RebuildExternalServers: do that first, so an edit keeps its place
+			if (idx >= 0 && idx < (int32)gServers.size()) {
+				gServers[idx].name = name;
+				gServers[idx].kind = kind;
+				gServers[idx].value = value;
+				gServers[idx].stations.clear();
+			} else {
+				StationServer s;
+				s.name = name;
+				s.kind = kind;
+				s.value = value;
+				s.expanded = true;
+				gServers.push_back(s);
+				idx = (int32)gServers.size() - 1;
+			}
+			const char* homeEnv = getenv("HOME");
+			ServersSave(homeEnv ? homeEnv : ".");
+			StartServerLoad(idx);
+			RebuildExternalServers();
+			break;
+		}
+
+		case MSG_SERVER_DATA: {
+			const char *name = nullptr, *value = nullptr, *error = "";
+			void* ptr = nullptr;
+			bool ok = false;
+			message->FindString("name", &name);
+			message->FindString("value", &value);
+			message->FindString("error", &error);
+			message->FindBool("ok", &ok);
+			message->FindPointer("stations", &ptr);
+			std::vector<Channel>* stations = static_cast<std::vector<Channel>*>(ptr);
+			for (size_t s = 0; s < gServers.size() && name != nullptr && value != nullptr; s++) {
+				if (gServers[s].name != name || gServers[s].value != value) continue;
+				if (ok && stations != nullptr) {
+					gServers[s].stations = *stations;
+					gServers[s].status = "";
+					gServers[s].loaded = true;
+				} else {
+					gServers[s].stations.clear();
+					gServers[s].status = error[0] ? error : "Could not load";
+					gServers[s].loaded = false;
+				}
+				break;
+			}
+			delete stations;
+			RebuildExternalServers();
+			break;
 		}
 
 		case MSG_PLAY_FAV: {
@@ -10729,6 +11258,10 @@ void SuperMusicWindow::MessageReceived(BMessage* message)
 			int32 currentSel = -1;
 			if (fStationList) {
 				currentSel = fStationList->CurrentSelection();
+				if (currentSel >= 0) {
+					SMTRow* selRow = static_cast<SMTRow*>(fStationList->ItemAt(currentSel));
+					if (selRow == nullptr || selRow->IsServer()) currentSel = -1;
+				}
 			}
 
 			// 3. Fallback: If no station is active or selected
@@ -10954,6 +11487,14 @@ void SuperMusicWindow::MessageReceived(BMessage* message)
     		
     		
 		case MSG_TAB_SELECTED: {
+#ifdef SMT_TRACE
+			if (fTabView && fTabView->TabAt(fTabView->Selection()) && GetLayout()) {
+				BSize mn = GetLayout()->MinSize(), pf = GetLayout()->PreferredSize();
+				fprintf(stderr, "[trace] TAB_SELECTED label=%s compact=%d return=%d frame=%.0fx%.0f layoutMin=%.0fx%.0f pref=%.0fx%.0f\n",
+					fTabView->TabAt(fTabView->Selection())->Label(), (int)cfg.compactMode, (int)gCompactReturn,
+					Frame().Width(), Frame().Height(), mn.width, mn.height, pf.width, pf.height);
+			}
+#endif
 			// Handled after the layout has settled, so only the tab that stays selected counts
 			if (!fTabView) break;
 			BTab* sel = fTabView->TabAt(fTabView->Selection());
@@ -11099,6 +11640,13 @@ void SuperMusicWindow::RefreshFavorites() {
             std::string line;
             while (std::getline(infile, line)) {
                 if (line.empty()) continue;
+
+                Channel ext;
+                if (favorite_from_line(line, ext)) {
+                    // a station of another server (it need not be loaded)
+                    fFavList->AddItem(new StationItem(ext));
+                    continue;
+                }
 
                 for (const auto& ch : channels) {
                     std::string chUrl = BASE_URL + ch.id + ".pls";
@@ -11853,3 +12401,11 @@ int main() {
     curl_global_cleanup();
     return 0;
 }
+
+
+#ifdef SMT_TRACE
+void SuperMusicWindow::FrameResized(float width, float height) {
+    fprintf(stderr, "[trace] FrameResized %.0fx%.0f\n", width + 1, height + 1);
+    BWindow::FrameResized(width, height);
+}
+#endif
