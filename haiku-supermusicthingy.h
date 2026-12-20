@@ -105,6 +105,8 @@ enum {
 	MSG_NOW_PLAYING = 'npTx',
 	MSG_OPEN_SETTINGS = 'mtse',
 	MSG_COMPACTM_CHANGED = 'cmod',
+	MSG_COVER_SIZE = 'cvsz',        // the Cover size slider, let go
+	MSG_COVER_SIZE_LIVE = 'cvsl',   // ... while it moves
 	MSG_SLEEP_TIMER_TICK = 'slpt',
     MSG_SLEEP_CHANGED    = 'slpc',
     MSG_SHUFFLE_STATIONS_TICK    = 'sstt',
@@ -259,6 +261,7 @@ private:
     BCheckBox*    fShuffleFavsCheckbox; 
     BCheckBox*    fCompactModeRadio;  
     BCheckBox*    fCompactModeConfig;
+    BSlider*      fCoverSlider;
     void _SyncCompactCheckboxes(bool value);
     BListView*    fStationList; 
     SongLabel*    fDescView;

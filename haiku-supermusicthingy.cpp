@@ -226,6 +226,7 @@ struct Config {
     bool ladspaEnabled = false;
     bool shuffleFavsOnly = false;
     bool compactMode = false;
+    int coverPercent = 100;   // the Cover size slider in Config: percent of the size that fits this desktop
     int notifyIconSize = 64; 
     std::string uTheme = "Dark";
     std::string quality = "128k";
@@ -238,6 +239,20 @@ struct Config {
 
 int selectedConfig = 0;
 
+// How large the cover may be on this desktop. It was fixed at 350 px (at the 12 pt font), more than a small screen can spare.
+// The desktop's height is asked of the screen (the size the Screen preference sets): 1080 px is what the full size was made
+// for, a smaller desktop gets a proportionally smaller cover (never under 40%), and the Cover size slider in Config is a
+// percentage of that. The cover is still downloaded in its large size, which keeps it sharp.
+static float CoverScale() {
+    const float scale = be_plain_font->Size() / 12.0f;
+    float fit = 1.0f;
+    BScreen screen;
+    if (screen.IsValid()) fit = (screen.Frame().Height() + 1.0f) / (1080.0f * scale);
+    if (fit > 1.0f) fit = 1.0f;
+    if (fit < 0.4f) fit = 0.4f;
+    return fit * (cfg.coverPercent / 100.0f);
+}
+
 
 void save_config() {
     json j;
@@ -246,6 +261,7 @@ void save_config() {
     j["quality"] = cfg.quality;
     j["debugEnable"] = cfg.debugEnable;
     j["compactMode"] = cfg.compactMode;
+    j["coverPercent"] = cfg.coverPercent;
     j["notifyIconSize"] = cfg.notifyIconSize;
     j["uTheme"] = cfg.uTheme;
     j["showNotifications"] = cfg.showNotifications;
@@ -301,6 +317,7 @@ void load_config() {
     cfg.notifyIconSize = 64;
     cfg.debugEnable = false;
     cfg.compactMode = false;
+    cfg.coverPercent = 100;
     cfg.enableTitles = true;
     cfg.enableDescriptions = true;
     cfg.showUpdateNotifications = true;
@@ -343,6 +360,7 @@ void load_config() {
                     cfg.notifyIconSize = 64; 
                 }
                 cfg.compactMode = j.value("compactMode", false);
+                cfg.coverPercent = std::max(50, std::min(130, j.value("coverPercent", 100)));
                 cfg.debugEnable = j.value("debugEnable", false);
                 cfg.enableDescriptions = j.value("enableDescriptions", true);
                 cfg.enableTitles = j.value("enableTitles", true);
@@ -965,11 +983,51 @@ class AlbumArtView : public BView {
 public:
     AlbumArtView() : BView("art_view", B_WILL_DRAW | B_FULL_UPDATE_ON_RESIZE) {
         fCurrentBitmap = nullptr;        
+        fScaled = nullptr;
     }
+
+    ~AlbumArtView() { delete fScaled; }
 
     void SetBitmap(BBitmap* bitmap) {
         fCurrentBitmap = bitmap;
+        delete fScaled;
+        fScaled = nullptr;
         Invalidate(); 
+    }
+
+    // The cover in the size it is drawn in, when that is much smaller than the downloaded picture (a box filter: drawing a
+    // large picture small in one step leaves it jagged). Made once for each size; nullptr when the picture is drawn as it is.
+    BBitmap* ScaledCover(int width, int height) {
+        BBitmap* source = fCurrentBitmap;
+        if (source == nullptr || !source->IsValid() || width < 8 || height < 8) return nullptr;
+        if (source->ColorSpace() != B_RGB32 && source->ColorSpace() != B_RGBA32) return nullptr;
+        const int sw = source->Bounds().IntegerWidth() + 1, sh = source->Bounds().IntegerHeight() + 1;
+        if (sw < width * 3 / 2 && sh < height * 3 / 2) return nullptr;
+        if (fScaled != nullptr && fScaled->Bounds().IntegerWidth() + 1 == width && fScaled->Bounds().IntegerHeight() + 1 == height)
+            return fScaled;
+        delete fScaled;
+        fScaled = new BBitmap(BRect(0, 0, width - 1, height - 1), source->ColorSpace());
+        if (!fScaled->IsValid()) { delete fScaled; fScaled = nullptr; return nullptr; }
+        const uint8* in = (const uint8*)source->Bits();
+        uint8* out = (uint8*)fScaled->Bits();
+        const int inRow = source->BytesPerRow(), outRow = fScaled->BytesPerRow();
+        for (int y = 0; y < height; ++y) {
+            const int y0 = (int)((int64)y * sh / height);
+            const int y1 = std::max(y0 + 1, (int)((int64)(y + 1) * sh / height));
+            for (int x = 0; x < width; ++x) {
+                const int x0 = (int)((int64)x * sw / width);
+                const int x1 = std::max(x0 + 1, (int)((int64)(x + 1) * sw / width));
+                uint32 sum[4] = {0, 0, 0, 0};
+                for (int yy = y0; yy < y1; ++yy) {
+                    const uint8* p = in + yy * inRow + x0 * 4;
+                    for (int xx = x0; xx < x1; ++xx, p += 4) { sum[0] += p[0]; sum[1] += p[1]; sum[2] += p[2]; sum[3] += p[3]; }
+                }
+                const uint32 n = (uint32)((y1 - y0) * (x1 - x0));
+                uint8* q = out + y * outRow + x * 4;
+                q[0] = sum[0] / n; q[1] = sum[1] / n; q[2] = sum[2] / n; q[3] = sum[3] / n;
+            }
+        }
+        return fScaled;
     }
 
 virtual void Draw(BRect updateRect) {
@@ -983,7 +1041,11 @@ virtual void Draw(BRect updateRect) {
         
         // Draw the artwork
         SetDrawingMode(B_OP_ALPHA);
-        DrawBitmap(fCurrentBitmap, fCurrentBitmap->Bounds(), Bounds(), B_FILTER_BITMAP_BILINEAR);        
+        BBitmap* scaled = ScaledCover(Bounds().IntegerWidth() + 1, Bounds().IntegerHeight() + 1);
+        if (scaled != nullptr)
+            DrawBitmap(scaled, scaled->Bounds(), Bounds(), B_FILTER_BITMAP_BILINEAR);
+        else
+            DrawBitmap(fCurrentBitmap, fCurrentBitmap->Bounds(), Bounds(), B_FILTER_BITMAP_BILINEAR);        
 
         // 2. Draw the masking overlay using the dynamic theme color
         BRect b = Bounds();
@@ -1032,6 +1094,7 @@ virtual void Draw(BRect updateRect) {
 
 private:
     BBitmap* fCurrentBitmap;
+    BBitmap* fScaled;     // (see ScaledCover)
 };
 
 
@@ -7694,6 +7757,7 @@ SuperMusicWindow::SuperMusicWindow()
 
 	SetPulseRate(50000); 
     fAlbumArt = nullptr;
+    fCoverSlider = nullptr;
     fIsStartingUp = true;
     fIsQuitting = false;
 	fDownloadThreadID = -1;
@@ -7745,6 +7809,16 @@ SuperMusicWindow::SuperMusicWindow()
 	fCompactModeRadio = new BCheckBox("chk_compact_radio", "Compact", new BMessage(MSG_COMPACTM_CHANGED));
 	fCompactModeRadio->SetFont(&smallFont);	
 	fCompactModeConfig = new BCheckBox("chk_compact_config", "Compact Mode", new BMessage(MSG_COMPACTM_CHANGED));
+	// the size of the cover: the window follows the slider as it moves, so there is no Apply button
+	fCoverSlider = new WheelSlider("cover_size", "", new BMessage(MSG_COVER_SIZE), 50, 130, B_HORIZONTAL, 2);
+	fCoverSlider->SetModificationMessage(new BMessage(MSG_COVER_SIZE_LIVE));
+	fCoverSlider->SetLimitLabels("Small", "Large");
+	fCoverSlider->SetValue(cfg.coverPercent);
+	{
+		BString coverLabel;
+		coverLabel.SetToFormat("Cover size: %d%%", (int)cfg.coverPercent);
+		fCoverSlider->SetLabel(coverLabel.String());
+	}
 
 	
    
@@ -7752,9 +7826,9 @@ SuperMusicWindow::SuperMusicWindow()
     // Album Art
 
     fArtView = new AlbumArtView();
-	fArtView->SetExplicitSize(BSize(350 * scale, 350 * scale)); 
-    fArtView->SetExplicitMinSize(BSize(350 * scale, 350 * scale));
-	fArtView->SetExplicitMaxSize(BSize(350 * scale, 350 * scale));
+	fArtView->SetExplicitSize(BSize(350 * scale * CoverScale(), 350 * scale * CoverScale())); 
+    fArtView->SetExplicitMinSize(BSize(350 * scale * CoverScale(), 350 * scale * CoverScale()));
+	fArtView->SetExplicitMaxSize(BSize(350 * scale * CoverScale(), 350 * scale * CoverScale()));
     // ====================================================================
     // RIGID LAYOUT CONSTRAINT FIX
     // ====================================================================
@@ -8273,6 +8347,7 @@ BLayoutBuilder::Group<>(fConfigGroup, B_VERTICAL, 0)
         .Add(fEQToggle, 0, 5)
         .Add(fEnableSpectrum, 1, 5)
     .End()
+    .Add(fCoverSlider)
    	.Add(fEQContainer)
      #ifdef USE_PROJECTM
     .AddStrut(5)
@@ -9127,6 +9202,19 @@ void SuperMusicWindow::MessageReceived(BMessage* message)
 
 
 		
+		// the Cover size slider: moving it lays the window out again at once (what a change of mode does); the value is kept when it is let go
+		case MSG_COVER_SIZE_LIVE:
+		case MSG_COVER_SIZE: {
+			if (fCoverSlider == nullptr) break;
+			cfg.coverPercent = fCoverSlider->Value();
+			BString coverLabel;
+			coverLabel.SetToFormat("Cover size: %d%%", (int)cfg.coverPercent);
+			fCoverSlider->SetLabel(coverLabel.String());
+			if (message->what == MSG_COVER_SIZE) save_config();
+			PostMessage(MSG_COMPACTM_CHANGED);
+			break;
+		}
+
 		// @Modes
 		case MSG_COMPACTM_CHANGED: {
 			if (cfg.debugEnable) printf("[DEBUG] MSG_COMPACTM_CHANGED received!\n");
@@ -9186,7 +9274,7 @@ void SuperMusicWindow::MessageReceived(BMessage* message)
 
 			// --- 1. GLOBAL LAYOUT SCALE METRICS ---
 			float scale = be_plain_font->Size() / 12.0f; 
-			float artSize = cfg.compactMode ? (180 * scale) : (350 * scale);
+			float artSize = cfg.compactMode ? (180 * scale) : (350 * scale);   // (times CoverScale() further down, once the layout has chosen it)
 			float btnSize = cfg.compactMode ? (40 * scale)  : (75 * scale);
 			float favSize = cfg.compactMode ? (40 * scale)  : (75 * scale);
 			float VolSize = cfg.compactMode ? (40 * scale)  : (75 * scale);
@@ -9911,6 +9999,7 @@ void SuperMusicWindow::MessageReceived(BMessage* message)
 			InvalidateLayout(true);
 
 			// --- 4. EXECUTE FINAL GEOMETRY AND SIZING OPERATIONS ---
+			artSize *= CoverScale();
 			if (fArtView) {
 				fArtView->SetExplicitMinSize(BSize(artSize, artSize));
 				fArtView->SetExplicitMaxSize(BSize(artSize, artSize));
