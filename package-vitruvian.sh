@@ -10,6 +10,12 @@ data=/system/data/HaikuSuperMusicThingy
 root=$(mktemp -d)
 chmod 755 "$root"
 mkdir -p "$root/DEBIAN" "$root/system/apps" "$root$data/milkdrops/presets_stock" "$root/system/lib/haikusupermusicthingy"
+# the program must look for projectM in the package's own folder, whatever PROJECTM was when it was built (1.0.21.1-11
+# shipped with the build folder as its search path, and did not start anywhere else: "Missing libraries: libprojectM-4.so.4")
+case "$(readelf -d out-vitruvian/HaikuSuperMusicThingy | grep -E 'RUNPATH|RPATH')" in
+*"[/system/lib/haikusupermusicthingy]"*) ;;
+*) echo "the program's library search path is not /system/lib/haikusupermusicthingy; rebuild it with make -f Makefile.vitruvian" >&2; exit 1 ;;
+esac
 install -m 755 out-vitruvian/HaikuSuperMusicThingy "$root/system/apps/HaikuSuperMusicThingy"
 install -m 755 out-vitruvian/SuperMusicTray.so "$root$data/SuperMusicTray.so"
 install -m 755 out-vitruvian/SuperMusicReplicant.so "$root$data/SuperMusicReplicant.so"
