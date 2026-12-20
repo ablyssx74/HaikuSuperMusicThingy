@@ -4,7 +4,7 @@
 set -e
 cd "$(dirname "$0")"
 : "${PROJECTM:=$HOME/projectm}"
-ver=$(tr -d 'v \r\n' < VERSION).1-11
+ver=$(tr -d 'v \r\n' < VERSION).1-12
 vos=$(dpkg-query -W -f='${Version}' vos)
 data=/system/data/HaikuSuperMusicThingy
 root=$(mktemp -d)
@@ -27,6 +27,15 @@ resattr -O -o /system/apps/HaikuSuperMusicThingy /system/apps/HaikuSuperMusicThi
 mimeset -f /system/apps/HaikuSuperMusicThingy || true
 END
 chmod 755 "$root/DEBIAN/postinst"
+# vos-bundle applies this setup recipe (data, not code) after the files are in. The add-ons need their signature too:
+# Tracker finds the replicant's add-on by it
+mkdir -p "$root/usr/share/vos/bundle-recipes"
+cat > "$root/usr/share/vos/bundle-recipes/haikusupermusicthingy" <<END
+# postinst of haikusupermusicthingy
+resattr /system/apps/HaikuSuperMusicThingy $data/SuperMusicReplicant.so $data/SuperMusicTray.so
+mimeset /system/apps/HaikuSuperMusicThingy $data/SuperMusicReplicant.so $data/SuperMusicTray.so
+END
+chmod 644 "$root/usr/share/vos/bundle-recipes/haikusupermusicthingy"
 # the entry in the Deskbar's Applications menu
 mkdir -p "$root/system/data/deskbar/menu/Applications"
 ln -s /system/apps/HaikuSuperMusicThingy "$root/system/data/deskbar/menu/Applications/HaikuSuperMusicThingy"

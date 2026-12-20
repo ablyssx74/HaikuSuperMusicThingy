@@ -7755,6 +7755,9 @@ public:
         BMimeType type(HSMT_DESK_SIGNATURE);
         if (!type.IsInstalled())
             type.Install();
+        // (BRoster::FindApp(signature) looks for the preferred application of the type: on the stateless V\OS and on
+        // Haiku the add-on has to be its own, or Tracker cannot find it and the replicant never loads)
+        type.SetPreferredApp(HSMT_DESK_SIGNATURE);
         return type.SetAppHint(&ref) == B_OK;
     }
 
