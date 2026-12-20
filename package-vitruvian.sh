@@ -4,7 +4,7 @@
 set -e
 cd "$(dirname "$0")"
 : "${PROJECTM:=$HOME/projectm}"
-ver=$(tr -d 'v \r\n' < VERSION).1-12
+ver=$(tr -d 'v \r\n' < VERSION).1-13
 vos=$(dpkg-query -W -f='${Version}' vos)
 data=/system/data/HaikuSuperMusicThingy
 root=$(mktemp -d)

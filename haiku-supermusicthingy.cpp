@@ -272,13 +272,17 @@ static float CoverScale() {
 }
 
 
+// Compact mode was set aside only to show a tab other than Radio: Radio brings it back
+// (and it is what a quit in between saves)
+static bool gCompactReturn = false;
+
 void save_config() {
     json j;
     j["show_update_notifications"] = cfg.showUpdateNotifications;
     j["currentVolume"] = cfg.currentVolume;
     j["quality"] = cfg.quality;
     j["debugEnable"] = cfg.debugEnable;
-    j["compactMode"] = cfg.compactMode;
+    j["compactMode"] = cfg.compactMode || gCompactReturn;
     j["coverPercent"] = cfg.coverPercent;
     j["notifyIconSize"] = cfg.notifyIconSize;
     j["uTheme"] = cfg.uTheme;
@@ -7851,7 +7855,7 @@ SuperMusicWindow::SuperMusicWindow()
 	largeFont.SetSize(18.0f * scale);
 	smallFont.SetSize(12.0f * scale);
 	
-    fTabView = new BTabView("tab_container");
+    fTabView = new SMTTabView("tab_container");
     
 
 
@@ -7884,7 +7888,11 @@ SuperMusicWindow::SuperMusicWindow()
     fListenersView->SetFont(&smallFont);	
 	fCompactModeRadio = new BCheckBox("chk_compact_radio", "Compact", new BMessage(MSG_COMPACTM_CHANGED));
 	fCompactModeRadio->SetFont(&smallFont);	
+#ifdef HSMT_VITRUVIAN
+	fCompactModeConfig = nullptr;	// the Compact toggle is on the Radio tab only
+#else
 	fCompactModeConfig = new BCheckBox("chk_compact_config", "Compact Mode", new BMessage(MSG_COMPACTM_CHANGED));
+#endif
 	// the size of the cover: the window follows the slider as it moves, so there is no Apply button
 	fCoverSlider = new WheelSlider("cover_size", "", new BMessage(MSG_COVER_SIZE), 50, 130, B_HORIZONTAL, 2);
 	fCoverSlider->SetModificationMessage(new BMessage(MSG_COVER_SIZE_LIVE));
@@ -8423,26 +8431,24 @@ BLayoutBuilder::Group<>(fConfigGroup, B_VERTICAL, 0)
     .AddGrid(10, 0)
         .Add(fChkShuffle, 0, 0)
         .Add(fShuffleFavsCheckbox, 1, 0)
+#ifdef HSMT_VITRUVIAN
+        .Add(fChkTitle, 0, 1)
+        .Add(fChkSong, 1, 1)
+        .Add(fChkDebug, 0, 2)   // (the Compact toggle is on the Radio tab only)
+        .Add(fChkTheme, 1, 2)
+        .Add(fEQToggle, 0, 3)
+        .Add(fEnableSpectrum, 1, 3)
+        .Add(fChkSysTray, 0, 4)
+#else
         .Add(fCompactModeConfig, 0, 1)
         .Add(fChkSong, 1, 1)
         .Add(fChkTitle, 0, 2)
         .Add(fChkTheme, 1, 2)
-#ifndef HSMT_VITRUVIAN
         .Add(fShowUpdateCheck, 0, 3)
-#endif
-#ifdef HSMT_VITRUVIAN
-        .Add(fChkDebug, 0, 3)   // (in the update checkbox's place, or the row is half empty)
-#else
         .Add(fChkDebug, 1, 3)
-#endif
         .Add(fChkSysTray, 0, 4)
-#ifndef HSMT_VITRUVIAN
         .Add(fEnableladspa, 1, 4)
-#endif
         .Add(fEQToggle, 0, 5)
-#ifdef HSMT_VITRUVIAN
-        .Add(fEnableSpectrum, 1, 3)   // (beside Debug Mode)
-#else
         .Add(fEnableSpectrum, 1, 5)
 #endif
     .End()
@@ -9359,11 +9365,12 @@ void SuperMusicWindow::MessageReceived(BMessage* message)
 				}
 
 			} else {
-				if (source == fCompactModeConfig || source == fCompactModeRadio) {
-					newState = (source == fCompactModeConfig) ? (fCompactModeConfig->Value() == B_CONTROL_ON) 
+				if (source != nullptr && (source == fCompactModeConfig || source == fCompactModeRadio)) {
+					newState = (fCompactModeConfig != nullptr && source == fCompactModeConfig) ? (fCompactModeConfig->Value() == B_CONTROL_ON) 
 																			: (fCompactModeRadio->Value() == B_CONTROL_ON);
 					if (cfg.compactMode != newState) isRealModeTransition = true;
 					cfg.compactMode = newState;
+					gCompactReturn = false;	// the user chose the mode: nothing to return to
 					save_config();				
 					if (fCompactModeRadio) fCompactModeRadio->SetValue(newState ? B_CONTROL_ON : B_CONTROL_OFF);
 					if (fCompactModeConfig) fCompactModeConfig->SetValue(newState ? B_CONTROL_ON : B_CONTROL_OFF);
@@ -9378,6 +9385,18 @@ void SuperMusicWindow::MessageReceived(BMessage* message)
 			// Safety Check: Stop if critical views are missing
 			if (fPlayerGroup == nullptr || fControlStack == nullptr)
 				break;
+
+			// The tab view is as big as its biggest page. In compact mode the pages (shown only
+			// after the window has gone back to the normal layout) must not make it big.
+			{
+				BGroupView* pages[] = { fStationGroup, fFavGroup, fConfigGroup, fAboutGroup };
+				for (BGroupView* p : pages) {
+					if (p == nullptr) continue;
+					BSize s = cfg.compactMode ? BSize(0, 0) : BSize(B_SIZE_UNSET, B_SIZE_UNSET);
+					p->SetExplicitMinSize(s);
+					p->SetExplicitPreferredSize(s);
+				}
+			}
 
 			// --- 1. GLOBAL LAYOUT SCALE METRICS ---
 			float scale = be_plain_font->Size() / 12.0f; 
@@ -9757,12 +9776,21 @@ void SuperMusicWindow::MessageReceived(BMessage* message)
 					fCompactSpectrumWrapper->GroupLayout()->AddView(fSpectrum);
 				}
 
-				// Handle dynamic tab strip extraction on every configuration event loop
-				if (fTabView && fTabView->CountTabs() > 1) {
-					for (int32 i = fTabView->CountTabs() - 1; i >= 0; i--) {
-						BTab* tab = fTabView->TabAt(i);
-						if (tab == fStationTab || tab == fFavTab || tab == fConfigTab || tab == fAboutTab) {
-							fTabView->RemoveTab(i);
+				// The tabs stay in compact mode: make sure Stations, Fav, Config and About are on the strip
+				if (fTabView) {
+					BGroupView* groups[] = { fStationGroup, fFavGroup, fConfigGroup, fAboutGroup };
+					const char* labels[] = { "Stations", "Fav", "Config", "About" };
+					BTab** dynamicTabs[] = { &fStationTab, &fFavTab, &fConfigTab, &fAboutTab };
+					for (int i = 0; i < 4; i++) {
+						if (groups[i] == nullptr) continue;
+						bool found = false;
+						for (int32 j = 0; j < fTabView->CountTabs(); j++) {
+							if (*dynamicTabs[i] != nullptr && fTabView->TabAt(j) == *dynamicTabs[i]) { found = true; break; }
+						}
+						if (!found) {
+							*dynamicTabs[i] = new BTab();
+							(*dynamicTabs[i])->SetLabel(labels[i]);
+							fTabView->AddTab(groups[i], *dynamicTabs[i]);
 						}
 					}
 				}
@@ -10043,7 +10071,6 @@ void SuperMusicWindow::MessageReceived(BMessage* message)
 					if (cfg.debugEnable) printf("[DEBUG] Syncing Normal dynamic tab assignments onto clean container.\n");
 					for (int i = 0; i < 4; i++) {
 						if (groups[i] == nullptr || dynamicTabs[i] == nullptr) continue;
-
 						bool found = false;
 						int32 currentTabs = fTabView->CountTabs();
 						for (int32 j = 0; j < currentTabs; j++) {
@@ -10145,6 +10172,10 @@ void SuperMusicWindow::MessageReceived(BMessage* message)
 
 			ApplyTheme();
 
+			// Compact mode shows the player: turned on from another tab (Config...), go to Radio
+			if (cfg.compactMode && isRealModeTransition && fTabView && fTabView->Selection() != 0)
+				fTabView->Select(0);
+
 			// --- 5. DEFERRED SELECTION MESSAGE PROCESSOR ---
 			BString deferredSelect;
 			if (message->FindString("deferred_select", &deferredSelect) == B_OK && fTabView) {
@@ -10155,6 +10186,7 @@ void SuperMusicWindow::MessageReceived(BMessage* message)
 				if (deferredSelect == "stations") { matchLabel = "Stations"; fallbackIndex = 1; }
 				else if (deferredSelect == "favorites") { matchLabel = "Fav"; fallbackIndex = 2; }
 				else if (deferredSelect == "eq") { matchLabel = "Config"; fallbackIndex = 3; }
+				else if (deferredSelect == "about") { matchLabel = "About"; fallbackIndex = 4; }
 				
 				bool found = false;
 				for (int32 i = 0; i < fTabView->CountTabs(); i++) {
@@ -10490,7 +10522,6 @@ void SuperMusicWindow::MessageReceived(BMessage* message)
                     } 
 
                     if (cfg.compactMode) {
-                        cfg.compactMode = false;
                         BMessage compactMsg(MSG_COMPACTM_CHANGED);
                         compactMsg.AddString("deferred_select", "radio");
                         this->PostMessage(&compactMsg);
@@ -10702,18 +10733,7 @@ void SuperMusicWindow::MessageReceived(BMessage* message)
 
 			// 3. Fallback: If no station is active or selected
 			if (currentSel < 0) {
-				if (cfg.compactMode) {
-					if (cfg.debugEnable) printf("[DEBUG] Compact Mode active with no station. Restoring Normal Mode to show tabs.\n");
-					
-					// FIXED: DO NOT alter cfg.compactMode here!
-					// Let the layout message bundle handle state adjustments safely.
-					BMessage* asyncLayoutMsg = new BMessage(MSG_COMPACTM_CHANGED);
-					asyncLayoutMsg->AddString("deferred_select", "stations");
-					asyncLayoutMsg->AddBool("force_compact_state", false); // Request an explicit switch to Normal Mode
-					
-					this->PostMessage(asyncLayoutMsg);
-					
-				} else {
+				{
 					if (fTabView) {
 						int32 targetTabIndex = -1;
 						for (int32 i = 0; i < fTabView->CountTabs(); i++) {
@@ -10933,6 +10953,36 @@ void SuperMusicWindow::MessageReceived(BMessage* message)
     		break;    		
     		
     		
+		case MSG_TAB_SELECTED: {
+			// Handled after the layout has settled, so only the tab that stays selected counts
+			if (!fTabView) break;
+			BTab* sel = fTabView->TabAt(fTabView->Selection());
+			if (!sel || !sel->Label()) break;
+			const char* label = sel->Label();
+			bool onRadio = (strcmp(label, "Radio") == 0);
+
+			if (cfg.compactMode && !onRadio) {
+				// The other tabs need the normal layout: switch to it, and come back with Radio
+				const char* name = "stations";
+				if (strcmp(label, "Fav") == 0) name = "favorites";
+				else if (strcmp(label, "Config") == 0) name = "eq";
+				else if (strcmp(label, "About") == 0) name = "about";
+				gCompactReturn = true;
+				BMessage m(MSG_COMPACTM_CHANGED);
+				m.AddPointer("source", this);
+				m.AddBool("force_compact_state", false);
+				m.AddString("deferred_select", name);
+				PostMessage(&m);
+			} else if (!cfg.compactMode && gCompactReturn && onRadio) {
+				gCompactReturn = false;
+				BMessage m(MSG_COMPACTM_CHANGED);
+				m.AddPointer("source", this);
+				m.AddBool("force_compact_state", true);
+				PostMessage(&m);
+			}
+			break;
+		}
+
 		case MSG_ACTIVATE_APP: {
 			// --- STEP 1: UNHIDE / ACTIVATE WINDOW IMMEDIATELY ---
 			if (IsHidden()) {
@@ -10949,35 +10999,7 @@ void SuperMusicWindow::MessageReceived(BMessage* message)
 			BString targetTab;
 			if (message->FindString("target_tab", &targetTab) == B_OK) {
 				
-				// Only break out of compact mode if navigating to an incompatible tab
-				if (cfg.compactMode && (targetTab == "stations" || targetTab == "favorites" || targetTab == "eq")) {
-					// --- CODE INJECTION: TOGGLE COMPACT VISUAL CONTROLS OFF ---
-					// Uncheck the controls to drive the state machine through natural user emulation
-					if (fCompactModeConfig != nullptr) {
-						fCompactModeConfig->SetValue(B_CONTROL_OFF);
-					}
-					if (fCompactModeRadio != nullptr) {
-						fCompactModeRadio->SetValue(B_CONTROL_OFF);
-					}
-
-					BMessage compactMsg(MSG_COMPACTM_CHANGED);
-					
-					// Set the source to one of your controls so the layout engine processes the toggle
-					if (fCompactModeConfig != nullptr) {
-						compactMsg.AddPointer("source", fCompactModeConfig);
-					} else {
-						compactMsg.AddPointer("source", this);
-					}
-					
-					// Force the mode switch payload to Normal Mode (false)
-					compactMsg.AddBool("force_compact_state", false);
-					
-					// Pipe the target tab parameter through to the layout loop
-					compactMsg.AddString("deferred_select", targetTab);
-					
-					this->PostMessage(&compactMsg);
-					break; // Exit early; let MSG_COMPACTM_CHANGED handle tab selection
-				}
+				// Compact mode keeps its tabs: pick the tab, stay in the mode.
 
 				// --- STEP 3: DIRECT OVERRIDE APPLIER ---
 				// (Runs if NOT in compact mode, OR if in compact mode but choosing "radio")
