@@ -2097,6 +2097,7 @@ private:
 //@spectrum
 class SpectrumView : public BView {
 public:
+    int32 VisualizerMode() const { return fVisualizerMode; }
 
     SpectrumView(BRect frame, const char* name)
         : BView(frame, name, B_FOLLOW_ALL, B_WILL_DRAW | B_FRAME_EVENTS | B_PULSE_NEEDED) {
@@ -2254,6 +2255,8 @@ public:
 				//@bypass
                 // Assign the final verified mode
                 fVisualizerMode = targetNextMode;
+                if ((oldMode == MODE_MOTO_RIDER || targetNextMode == MODE_MOTO_RIDER || oldMode == MODE_PONG_BALLS || targetNextMode == MODE_PONG_BALLS) && cfg.compactMode && Window() != nullptr)
+                    Window()->PostMessage(MSG_COMPACTM_CHANGED);	// the title and description go (or come back) with the game
 
                 // --- TEARDOWN OLD MODES CLEANLY ---
                 if (oldMode == MODE_REPLICA && fReplicaWin != nullptr) {
@@ -2444,6 +2447,8 @@ public:
                     
                     // Assign the final verified mode and force native repaint
                     fVisualizerMode = targetNextMode;
+                    if (cfg.compactMode && Window() != nullptr)
+                        Window()->PostMessage(MSG_COMPACTM_CHANGED);
                     Invalidate(); 
                     if (Window() != nullptr) {
                         Window()->UpdateIfNeeded(); 
@@ -9231,6 +9236,52 @@ void SuperMusicWindow::UpdateMPVFilters() {
 
 
 
+// The picture the desktop shows (the one set for this workspace, else the last one that includes it): the spectrum
+// takes its colors from it while a station without cover art plays. Loaded again only when it changes.
+static BBitmap* WallpaperPicture()
+{
+	static BBitmap* picture = nullptr;
+	static BString shownPath;
+	static time_t shownChanged = 0;
+
+	BString path;
+	BPath desktop;
+	if (find_directory(B_DESKTOP_DIRECTORY, &desktop) == B_OK) {
+		BNode node(desktop.Path());
+		attr_info info;
+		if (node.InitCheck() == B_OK && node.GetAttrInfo("be:bgndimginfo", &info) == B_OK
+			&& info.size > 0 && info.size <= 1024 * 1024) {
+			std::vector<char> buffer(info.size);
+			BMessage settings;
+			if (node.ReadAttr("be:bgndimginfo", info.type, 0, buffer.data(), info.size) == info.size
+				&& settings.Unflatten(buffer.data()) == B_OK) {
+				const uint32 mask = 1u << current_workspace();
+				const char* each;
+				for (int32 i = 0; settings.FindString("be:bgndimginfopath", i, &each) == B_OK; i++) {
+					uint32 workspaces = (uint32)settings.GetInt32("be:bgndimginfoworkspaces", i, -1);
+					if ((workspaces & mask) == 0)
+						continue;
+					path = each;
+					if (workspaces == mask)
+						break;
+				}
+			}
+		}
+	}
+
+	struct stat st;
+	time_t changed = path.Length() > 0 && stat(path.String(), &st) == 0 ? st.st_mtime : 0;
+	if (path == shownPath && changed == shownChanged)
+		return picture;
+	shownPath = path;
+	shownChanged = changed;
+	delete picture;
+	picture = nullptr;
+	if (path.Length() > 0 && changed != 0)
+		picture = BTranslationUtils::GetBitmap(path.String());
+	return picture;
+}
+
 void SuperMusicWindow::MessageReceived(BMessage* message)
 {
     switch (message->what) {        
@@ -9802,13 +9853,17 @@ void SuperMusicWindow::MessageReceived(BMessage* message)
 			if (fSongView) ((SongLabel*)fSongView)->SetCompactMode(cfg.compactMode);
 		
 			
+			// The Rider and the Pong games need the height in compact mode: the title and the description are out of the way while it
+			// runs (only shown that way, the settings stay as they are)
+			const bool gameNoText = cfg.compactMode && fSpectrum && (fSpectrum->VisualizerMode() == MODE_MOTO_RIDER || fSpectrum->VisualizerMode() == MODE_PONG_BALLS);
+
 			// --- ROBUST STRUCTURAL UPDATE FOR DESCRIPTION VIEW ---
 			if (fDescView) {
 				// 1. Sanitize the view leaf pointer against memory corruption
 				if ((uintptr_t)fDescView > 0x1000) {
 					// Query local structural visibility state instead of inherited window state
 					bool wasLocallyHidden = fDescView->IsHidden(fDescView);
-					bool targetHiddenState = !cfg.enableDescriptions;
+					bool targetHiddenState = !cfg.enableDescriptions || gameNoText;
 
 					if (wasLocallyHidden != targetHiddenState) {
 						if (!targetHiddenState) {
@@ -9858,7 +9913,7 @@ void SuperMusicWindow::MessageReceived(BMessage* message)
 				if ((uintptr_t)fSongView > 0x1000) {
 					// Query local structural visibility state instead of inherited window state
 					bool wasLocallyHidden = fSongView->IsHidden(fSongView);
-					bool targetHiddenState = !cfg.enableTitles;
+					bool targetHiddenState = !cfg.enableTitles || gameNoText;
 
 					if (wasLocallyHidden != targetHiddenState) {
 						if (!targetHiddenState) {
@@ -9983,8 +10038,8 @@ void SuperMusicWindow::MessageReceived(BMessage* message)
 				float sliderWidth = (btnSize * 2.4f) + 10.0f;		
 				
 				float labelHeight = 0.0f; 
-				if (cfg.enableTitles) labelHeight += (24.0f * scale);
-				if (cfg.enableDescriptions)  labelHeight += (24.0f * scale);
+				if (cfg.enableTitles && !gameNoText) labelHeight += (24.0f * scale);
+				if (cfg.enableDescriptions && !gameNoText)  labelHeight += (24.0f * scale);
 				
 				float specWidth = expandedWidth;
 				float specHeight = 10.0f * scale; 
@@ -10548,19 +10603,52 @@ void SuperMusicWindow::MessageReceived(BMessage* message)
 				if (fNoArt && !fArtHidden) { fArtView->Hide(); fArtHidden = true; }
 				else if (!fNoArt && fArtHidden) { fArtView->Show(); fArtHidden = false; }
 			}
-			if (fNoArt) {
-				if (fSpectrum) {
-					fSpectrum->SetExplicitMinSize(BSize(60 * scale, 50 * scale));
-					fSpectrum->SetExplicitMaxSize(BSize(B_SIZE_UNLIMITED, B_SIZE_UNLIMITED));
-					fSpectrum->SetExplicitPreferredSize(BSize(B_SIZE_UNSET, B_SIZE_UNSET));
-				}
-				if (fCompactSpectrumWrapper) {
-					fCompactSpectrumWrapper->SetExplicitMinSize(BSize(B_SIZE_UNSET, B_SIZE_UNSET));
-					fCompactSpectrumWrapper->SetExplicitMaxSize(BSize(B_SIZE_UNLIMITED, B_SIZE_UNLIMITED));
-					fCompactSpectrumWrapper->SetExplicitPreferredSize(BSize(B_SIZE_UNSET, B_SIZE_UNSET));
-				}
-				if (fMetaAndSpectrumStack && (uintptr_t)fMetaAndSpectrumStack > 0x1000) {
-					fMetaAndSpectrumStack->SetExplicitMaxSize(BSize(B_SIZE_UNLIMITED, B_SIZE_UNLIMITED));
+			{
+				static bool sizedForNoArt = false;
+				const float colW = 300.0f * scale;		// compact: the text and the spectrum column, twice what it was
+				if (fNoArt) {
+					if (cfg.compactMode) {
+						// wider, the height stays
+						if (fSpectrum) {
+							float h = fSpectrum->ExplicitPreferredSize().height;
+							if (h <= 0 || h >= 100000) h = 100.0f * scale;
+							fSpectrum->SetExplicitMinSize(BSize(colW, h));
+							fSpectrum->SetExplicitMaxSize(BSize(colW, h));
+							fSpectrum->SetExplicitPreferredSize(BSize(colW, h));
+						}
+						if (fCompactSpectrumWrapper) {
+							fCompactSpectrumWrapper->SetExplicitMinSize(BSize(colW, B_SIZE_UNSET));
+							fCompactSpectrumWrapper->SetExplicitMaxSize(BSize(colW, B_SIZE_UNSET));
+							fCompactSpectrumWrapper->SetExplicitPreferredSize(BSize(colW, B_SIZE_UNSET));
+						}
+						if (fDescView) { fDescView->SetExplicitMinSize(BSize(colW, B_SIZE_UNSET)); fDescView->SetExplicitPreferredSize(BSize(colW, B_SIZE_UNSET)); }
+						if (fSongView) { fSongView->SetExplicitMinSize(BSize(colW, B_SIZE_UNSET)); fSongView->SetExplicitPreferredSize(BSize(colW, B_SIZE_UNSET)); }
+						sizedForNoArt = true;
+					} else {
+						// regular: the spectrum twice as tall, over the whole width
+						if (fSpectrum) {
+							fSpectrum->SetExplicitMinSize(BSize(60 * scale, 250 * scale));
+							fSpectrum->SetExplicitMaxSize(BSize(B_SIZE_UNLIMITED, B_SIZE_UNLIMITED));
+							fSpectrum->SetExplicitPreferredSize(BSize(B_SIZE_UNSET, 250 * scale));
+						}
+						if (fCompactSpectrumWrapper) {
+							fCompactSpectrumWrapper->SetExplicitMinSize(BSize(B_SIZE_UNSET, B_SIZE_UNSET));
+							fCompactSpectrumWrapper->SetExplicitMaxSize(BSize(B_SIZE_UNLIMITED, B_SIZE_UNLIMITED));
+							fCompactSpectrumWrapper->SetExplicitPreferredSize(BSize(B_SIZE_UNSET, B_SIZE_UNSET));
+						}
+						if (fMetaAndSpectrumStack && (uintptr_t)fMetaAndSpectrumStack > 0x1000) {
+							fMetaAndSpectrumStack->SetExplicitMaxSize(BSize(B_SIZE_UNLIMITED, B_SIZE_UNLIMITED));
+						}
+						if (sizedForNoArt) {
+							if (fDescView) { fDescView->SetExplicitMinSize(BSize(B_SIZE_UNSET, B_SIZE_UNSET)); fDescView->SetExplicitPreferredSize(BSize(B_SIZE_UNSET, B_SIZE_UNSET)); }
+							if (fSongView) { fSongView->SetExplicitMinSize(BSize(B_SIZE_UNSET, B_SIZE_UNSET)); fSongView->SetExplicitPreferredSize(BSize(B_SIZE_UNSET, B_SIZE_UNSET)); }
+							sizedForNoArt = false;
+						}
+					}
+				} else if (sizedForNoArt) {
+					if (fDescView) { fDescView->SetExplicitMinSize(BSize(B_SIZE_UNSET, B_SIZE_UNSET)); fDescView->SetExplicitPreferredSize(BSize(B_SIZE_UNSET, B_SIZE_UNSET)); }
+					if (fSongView) { fSongView->SetExplicitMinSize(BSize(B_SIZE_UNSET, B_SIZE_UNSET)); fSongView->SetExplicitPreferredSize(BSize(B_SIZE_UNSET, B_SIZE_UNSET)); }
+					sizedForNoArt = false;
 				}
 			}
 		
@@ -10929,11 +11017,16 @@ void SuperMusicWindow::MessageReceived(BMessage* message)
 
 		case MSG_ART_STATE: {
 			bool noArt = message->GetBool("noart", false);
+			// without a cover the bars take the desktop picture's colors (a cover brings its own back)
+			if (noArt && fSpectrum) {
+				BBitmap* wall = WallpaperPicture();
+				if (wall) fSpectrum->AdaptToAlbumArt(wall);
+			}
 			if (noArt != fNoArt) {
 				fNoArt = noArt;
 				// a pure layout pass; when the cover goes the window keeps its size, when it comes back the window grows
 				BMessage refresh(MSG_COMPACTM_CHANGED);
-				refresh.AddBool("keep_size", noArt);
+				refresh.AddBool("keep_size", noArt && !cfg.compactMode);	// compact mode grows to the wider column
 				PostMessage(&refresh);
 			}
 			break;
