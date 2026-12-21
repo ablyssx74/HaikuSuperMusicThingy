@@ -14,7 +14,9 @@ namespace hsmt_desk {
 enum {
 	// the replicant asks, with "art" (int64): the cover it already has
 	kAsk = 'dkAs',
-	// the answer: "station", "song" (strings), "playing", "paused", "favorite" (bools), "volume" (int32), "art" (int64, 0: none)
+	// the answer: "station", "song" (strings), "playing", "paused", "favorite" (bools), "volume" (int32), "art" (int64, 0: none);
+	// with no cover and a station playing also "bars": kBarCount bytes (0 to 255), the spectrum, for the replicant to draw,
+	// and "colors": kBarCount red, green, blue byte triples, the colors of the bars (taken from the wallpaper)
 	kState = 'dkSt',
 	// "volume" (int32, 0 to 100); with "done" (bool) the value is also saved
 	kVolume = 'dkVl',
@@ -22,6 +24,7 @@ enum {
 
 const int kWidth = 320, kHeight = 116;
 const int kArtSize = 100;
+const int kBarCount = 25;	// 3 pixels and a gap each across the cover's square
 
 // The cover travels as kArtSize x kArtSize raw B_RGB32 pixels in this file: nothing to decode on the other side.
 inline bool ArtPath(BPath& path)

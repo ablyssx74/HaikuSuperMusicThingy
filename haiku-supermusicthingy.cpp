@@ -2099,6 +2099,28 @@ class SpectrumView : public BView {
 public:
     int32 VisualizerMode() const { return fVisualizerMode; }
 
+    // The colors the bars are drawn in (the wallpaper's, for a station without a cover): red, green, blue for each of count.
+    void DeskColors(uint8* out, int count) {
+        for (int i = 0; i < count; i++) {
+            const rgb_color& c = fArtworkPalette[std::min(63, (i * 64 + 32) / count)];
+            out[i * 3] = c.red; out[i * 3 + 1] = c.green; out[i * 3 + 2] = c.blue;
+        }
+    }
+
+    // The bars as bytes (0 to 255), count of them: the strongest of the bars each one stands for.
+    void DeskBars(uint8* out, int count) {
+        float top = Bounds().Height() + 1;
+        if (top < 1.0f) top = 1.0f;
+        for (int i = 0; i < count; i++) {
+            int from = i * 64 / count, to = (i + 1) * 64 / count;
+            if (to <= from) to = from + 1;
+            float peak = 0.0f;
+            for (int b = from; b < to && b < 64; b++) peak = std::max(peak, fBarHeights[b]);
+            float v = peak * gVolumeScaleFactor / top;
+            out[i] = (uint8)(std::max(0.0f, std::min(1.0f, v)) * 255.0f);
+        }
+    }
+
     SpectrumView(BRect frame, const char* name)
         : BView(frame, name, B_FOLLOW_ALL, B_WILL_DRAW | B_FRAME_EVENTS | B_PULSE_NEEDED) {
         SetViewColor(B_TRANSPARENT_COLOR);       
@@ -2255,7 +2277,7 @@ public:
 				//@bypass
                 // Assign the final verified mode
                 fVisualizerMode = targetNextMode;
-                if ((oldMode == MODE_MOTO_RIDER || targetNextMode == MODE_MOTO_RIDER || oldMode == MODE_PONG_BALLS || targetNextMode == MODE_PONG_BALLS) && cfg.compactMode && Window() != nullptr)
+                if ((oldMode == MODE_MOTO_RIDER || targetNextMode == MODE_MOTO_RIDER || oldMode == MODE_PONG_BALLS || targetNextMode == MODE_PONG_BALLS) && cfg.compactMode && !isWindowInFullscreen && Window() != nullptr)
                     Window()->PostMessage(MSG_COMPACTM_CHANGED);	// the title and description go (or come back) with the game
 
                 // --- TEARDOWN OLD MODES CLEANLY ---
@@ -2447,7 +2469,9 @@ public:
                     
                     // Assign the final verified mode and force native repaint
                     fVisualizerMode = targetNextMode;
-                    if (cfg.compactMode && Window() != nullptr)
+                    // (not in fullscreen: the layout is not touched there; leaving it brings the text back)
+                    if (cfg.compactMode && !isWindowInFullscreen && Window() != nullptr
+                        && (targetNextMode == MODE_MOTO_RIDER || targetNextMode == MODE_PONG_BALLS))
                         Window()->PostMessage(MSG_COMPACTM_CHANGED);
                     Invalidate(); 
                     if (Window() != nullptr) {
@@ -3460,7 +3484,11 @@ virtual void Pulse() override {
         		// 2. FORWARD AUDIO DATA DIRECTLY DOWN THE CHANNEL
         		// We pass the raw data down. The ReplicaOverlayView class handles its own 
         		// internal heap allocations safely inside its own window loop context!
-        		fReplicaWin->UpdateAudioPhysics(fBarHeights, dtScale, gVolumeScaleFactor);
+        		// (the overlays were made for a spectrum 125 px tall: the bars are handed over in that size, whatever
+        		// this view is now; without a cover it takes the room the cover had)
+        		float overlayBars[64];
+        		for (int i = 0; i < 64; i++) overlayBars[i] = fBarHeights[i] * 125.0f / viewHeight;
+        		fReplicaWin->UpdateAudioPhysics(overlayBars, dtScale, gVolumeScaleFactor);
     		}
 		}
 
@@ -3473,7 +3501,9 @@ virtual void Pulse() override {
             	fAcidWin->ResizeTo(Window()->Frame().Width(), Window()->Frame().Height());
             
             	// PASS PALETTE HERE: Forwards your dynamic fArtworkPalette array directly into the overlay!
-            	fAcidWin->UpdateAudioPhysics(fBarHeights, dtScale, gVolumeScaleFactor, fArtworkPalette);
+            	float overlayBars[64];
+            	for (int i = 0; i < 64; i++) overlayBars[i] = fBarHeights[i] * 125.0f / viewHeight;
+            	fAcidWin->UpdateAudioPhysics(overlayBars, dtScale, gVolumeScaleFactor, fArtworkPalette);
         	}
     	}
 
@@ -9768,6 +9798,11 @@ void SuperMusicWindow::MessageReceived(BMessage* message)
 		// @Modes
 		case MSG_COMPACTM_CHANGED: {
 			if (cfg.debugEnable) printf("[DEBUG] MSG_COMPACTM_CHANGED received!\n");
+
+			// Fullscreen on the visualizer in compact mode: the layout is not touched until it is left (the pass that
+			// leaves it says so with initial_boot_pass). A pass in between took the app down.
+			if (cfg.compactMode && fFullscreenActive && !message->HasBool("initial_boot_pass"))
+				break;
 			
 			void* source = nullptr;
 			message->FindPointer("source", &source);    
@@ -11025,6 +11060,8 @@ void SuperMusicWindow::MessageReceived(BMessage* message)
 			if (noArt != fNoArt) {
 				fNoArt = noArt;
 				// a pure layout pass; when the cover goes the window keeps its size, when it comes back the window grows
+				// (not while fullscreen: the layout is left alone there, and the pass on leaving it uses fNoArt)
+				if (IsFullscreenActive()) break;
 				BMessage refresh(MSG_COMPACTM_CHANGED);
 				refresh.AddBool("keep_size", noArt && !cfg.compactMode);	// compact mode grows to the wider column
 				PostMessage(&refresh);
@@ -11243,7 +11280,17 @@ void SuperMusicWindow::MessageReceived(BMessage* message)
             answer.AddBool("paused", paused != 0);
             answer.AddBool("favorite", is_favorite());
             answer.AddInt32("volume", fVolumeSlider ? fVolumeSlider->Value() : (int32)cfg.currentVolume);
-            answer.AddInt64("art", DeskArt(fAlbumArt));
+            const int64 deskArt = DeskArt(fAlbumArt);
+            answer.AddInt64("art", deskArt);
+            if (deskArt == 0 && fSpectrum && mpv && !idle && !paused) {
+                // no cover: the replicant draws the spectrum where it would be
+                uint8 bars[hsmt_desk::kBarCount];
+                fSpectrum->DeskBars(bars, hsmt_desk::kBarCount);
+                answer.AddData("bars", B_RAW_TYPE, bars, hsmt_desk::kBarCount);
+                uint8 colors[hsmt_desk::kBarCount * 3];
+                fSpectrum->DeskColors(colors, hsmt_desk::kBarCount);
+                answer.AddData("colors", B_RAW_TYPE, colors, sizeof(colors));
+            }
             message->SendReply(&answer, (BHandler*)NULL, 0);
             break;
         }
