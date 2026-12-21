@@ -33,7 +33,7 @@ namespace {
 // messages the program already answers to (haiku-supermusicthingy.h)
 const uint32 kMsgShuffle = 'shuf', kMsgStop = 'stop', kMsgPlay = 'play', kMsgPause = 'paus', kMsgFavorite = 'adfv',
 	kMsgActivate = 'atry';
-const uint32 kTick = 'dkTk', kMenuOpen = 'dkOp', kMenuRemove = 'dkRm';
+const uint32 kFrame = 'dkFr', kTick = 'dkTk', kMenuOpen = 'dkOp', kMenuRemove = 'dkRm';
 const uint32 kShelfDelete = 'JAHA';	// what a BDragger's "Remove replicant" posts
 
 enum { kPlayButton, kStopButton, kShuffleButton, kFavoriteButton, kButtons };
@@ -194,7 +194,7 @@ private:
 class SMTDeskPlayer : public BView {
 public:
 	SMTDeskPlayer(BMessage* archive)
-		: BView(archive), fColors(&kOnDark), fRunner(NULL), fArt(NULL), fArtKey(0),
+		: BView(archive), fColors(&kOnDark), fRunner(NULL), fRunnerFast(NULL), fHaveBars(false), fHaveColors(false), fArt(NULL), fArtKey(0),
 		fRunning(false), fPlaying(false), fPaused(false), fFavorite(false), fDraggingVolume(false), fMoving(false), fVolume(75)
 	{
 		SetFlags(Flags() | B_WILL_DRAW | B_TRANSPARENT_BACKGROUND);
@@ -208,6 +208,7 @@ public:
 	virtual ~SMTDeskPlayer()
 	{
 		delete fRunner;
+		delete fRunnerFast;
 		delete fArt;
 	}
 
@@ -239,6 +240,8 @@ public:
 	{
 		delete fRunner;
 		fRunner = NULL;
+		delete fRunnerFast;
+		fRunnerFast = NULL;
 		BView::DetachedFromWindow();
 	}
 
@@ -251,6 +254,11 @@ public:
 				if (!BMessenger(HSMT_APP_SIGNATURE).IsValid())
 					_NotRunning();
 				else if (!fDraggingVolume)
+					_Ask();
+				break;
+			case kFrame:
+				// the spectrum moves: asked for often, only while it is shown
+				if (fHaveBars && !fDraggingVolume && BMessenger(HSMT_APP_SIGNATURE).IsValid())
 					_Ask();
 				break;
 			case kState:
@@ -279,6 +287,19 @@ public:
 			SetDrawingMode(B_OP_COPY);
 			DrawBitmap(fArt, art.LeftTop());
 			SetDrawingMode(B_OP_ALPHA);
+		} else if (fHaveBars) {
+			// no cover, a station playing: the spectrum in its place
+			SetHighColor(fColors->button);
+			FillRect(art);
+			for (int i = 0; i < kBarCount; i++) {
+				if (fHaveColors)
+					SetHighColor(fBarColors[i * 3], fBarColors[i * 3 + 1], fBarColors[i * 3 + 2]);
+				else
+					SetHighColor(kAccent);
+				float h = 2 + fBars[i] * (art.Height() - 4) / 255.0f;
+				float left = art.left + 1 + i * 4;
+				FillRect(BRect(left, art.bottom - 1 - h, left + 2, art.bottom - 1));
+			}
 		} else {
 			SetHighColor(fColors->button);
 			FillRect(art);
@@ -514,6 +535,9 @@ private:
 		if (!fRunning && fArt == NULL)
 			return;
 		fRunning = fPlaying = fPaused = fFavorite = false;
+		fHaveBars = false;
+		delete fRunnerFast;
+		fRunnerFast = NULL;
 		delete fArt;
 		fArt = NULL;
 		fArtKey = 0;
@@ -542,7 +566,29 @@ private:
 		fPaused = paused;
 		fFavorite = favorite;
 		fVolume = volume;
-		if (changed)
+		const void* bars = NULL;
+		ssize_t barBytes = 0;
+		bool haveBars = message->FindData("bars", B_RAW_TYPE, &bars, &barBytes) == B_OK && barBytes == kBarCount;
+		if (haveBars) {
+			memcpy(fBars, bars, kBarCount);
+			const void* colors = NULL;
+			ssize_t colorBytes = 0;
+			fHaveColors = message->FindData("colors", B_RAW_TYPE, &colors, &colorBytes) == B_OK
+				&& colorBytes == kBarCount * 3;
+			if (fHaveColors)
+				memcpy(fBarColors, colors, kBarCount * 3);
+			if (fRunnerFast == NULL) {
+				BMessage frame(kFrame);
+				fRunnerFast = new BMessageRunner(BMessenger(this), &frame, 80000);
+			}
+		} else if (fRunnerFast != NULL) {
+			delete fRunnerFast;
+			fRunnerFast = NULL;
+		}
+		if (haveBars != fHaveBars)
+			changed = true;
+		fHaveBars = haveBars;
+		if (changed || haveBars)
 			Invalidate();
 	}
 
@@ -568,6 +614,10 @@ private:
 	const Colors*	fColors;
 	Wallpaper		fWallpaper;
 	BMessageRunner*	fRunner;
+	BMessageRunner*	fRunnerFast;	// the spectrum's frames, while it is shown
+	bool			fHaveBars, fHaveColors;
+	uint8			fBarColors[kBarCount * 3];
+	uint8			fBars[kBarCount];
 	BBitmap*		fArt;
 	int64			fArtKey;
 	BString			fStation, fSong;
