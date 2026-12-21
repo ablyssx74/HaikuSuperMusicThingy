@@ -32,7 +32,7 @@ namespace {
 // messages the program already answers to (haiku-supermusicthingy.h)
 const uint32 kMsgShuffle = 'shuf', kMsgStop = 'stop', kMsgPlay = 'play', kMsgPause = 'paus', kMsgFavorite = 'adfv',
 	kMsgActivate = 'atry';
-const uint32 kFrame = 'dkFr', kTick = 'dkTk', kMenuOpen = 'dkOp', kMenuRemove = 'dkRm';
+const uint32 kFrame = 'dkFr', kTick = 'dkTk', kMenuOpen = 'dkOp', kMenuQuit = 'dkQt', kMenuRemove = 'dkRm';
 const uint32 kShelfDelete = 'JAHA';	// what a BDragger's "Remove replicant" posts
 
 enum { kPlayButton, kStopButton, kShuffleButton, kFavoriteButton, kButtons };
@@ -263,6 +263,16 @@ public:
 			case kMenuOpen:
 				_Open();
 				break;
+			case kMenuQuit:
+				// really quits it (the music stops); the Play button starts it again, without a window
+			{
+				BMessenger app(HSMT_APP_SIGNATURE);
+				if (app.IsValid()) {
+					BMessage quit(B_QUIT_REQUESTED);
+					app.SendMessage(&quit, (BHandler*)NULL, 0);
+				}
+				break;
+			}
 			case kMenuRemove:
 				Window()->PostMessage(kShelfDelete, this, NULL);
 				break;
@@ -336,6 +346,9 @@ public:
 		if (buttons & B_SECONDARY_MOUSE_BUTTON) {
 			BPopUpMenu* menu = new BPopUpMenu("desk_player", false, false);
 			menu->AddItem(new BMenuItem("Open SuperMusicThingy", new BMessage(kMenuOpen)));
+			BMenuItem* quit = new BMenuItem("Quit SuperMusicThingy", new BMessage(kMenuQuit));
+			quit->SetEnabled(BMessenger(HSMT_APP_SIGNATURE).IsValid());
+			menu->AddItem(quit);
 			menu->AddSeparatorItem();
 			menu->AddItem(new BMenuItem("Remove from desktop", new BMessage(kMenuRemove)));
 			menu->SetTargetForItems(this);
@@ -466,8 +479,11 @@ private:
 	{
 		BMessenger app(HSMT_APP_SIGNATURE);
 		if (!app.IsValid()) {
-			if (i == kPlayButton)
-				be_roster->Launch(HSMT_APP_SIGNATURE);
+			if (i == kPlayButton) {
+				// not running: it starts without a window and plays the last station (or a favorite)
+				const char* args[] = { "--background", "--play" };
+				be_roster->Launch(HSMT_APP_SIGNATURE, 2, (char**)args);
+			}
 			return;
 		}
 		uint32 what = kMsgStop;

@@ -80,6 +80,7 @@ enum {
     MSG_DEL_FAV     = 'dlfv',
     MSG_PLAY_FAV    = 'plfv',
     MSG_ART_STATE      = 'artv',
+    MSG_PLAY_LAST      = 'pLst',
     MSG_SERVER_ADD     = 'sadd',
     MSG_SERVER_EDIT    = 'sedt',
     MSG_SERVER_REMOVE  = 'srem',
