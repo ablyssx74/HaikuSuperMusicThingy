@@ -7706,6 +7706,7 @@ public:
         fLines.Add("cocobean");
         fLines.Add("Starcrasher");
         fLines.Add("kim1963");
+        fLines.Add("XYZABZYX");
         fLines.Add("");
         fLines.Add("");
          fLines.Add("Powered By");
@@ -11838,11 +11839,19 @@ SuperMusicWindow::~SuperMusicWindow()
     // ====================================================================
     
     if (cfg.compactMode) {
-        // Delete only the tabs that were unlinked and hidden from fTabView
-        delete fStationTab;
-        delete fFavTab;
-        delete fConfigTab;
-        delete fAboutTab;
+        // Delete only the tabs that were unlinked from fTabView. (Compact mode keeps the tabs on the strip now: a tab still
+        // there is the tab view's, deleting it here deletes a page that still belongs to the window, which stops the program.)
+        BTab* tabs[] = { fStationTab, fFavTab, fConfigTab, fAboutTab };
+        for (BTab* tab : tabs) {
+            if (tab == nullptr) continue;
+            bool onStrip = false;
+            if (fTabView != nullptr) {
+                for (int32 i = 0; i < fTabView->CountTabs(); i++) {
+                    if (fTabView->TabAt(i) == tab) { onStrip = true; break; }
+                }
+            }
+            if (!onStrip) delete tab;
+        }
     }
     
     for (auto& [id, bitmap] : fIconCache) {
