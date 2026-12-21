@@ -6738,6 +6738,26 @@ static bool favorite_from_line(const std::string& line, Channel& out) {
 }
 
 
+// Started with --background: no window until it is asked for (the desktop mini player starts it so). --play: and plays.
+static bool gStartHidden = false, gStartPlay = false;
+// When the desktop mini player last asked what is playing: while it does, it is on the desktop, and closing the window
+// only hides it (the mini player plays on, as a desktop replicant does).
+static bigtime_t gLastDeskAsk = 0;
+static bool DeskPlayerPresent() { return gLastDeskAsk != 0 && system_time() - gLastDeskAsk < 4000000; }
+
+static std::string last_station_path() {
+    std::string home = getenv("HOME") ? getenv("HOME") : ".";
+    return home + "/config/settings/SuperMusicThingy/last_station.txt";
+}
+
+// The station that plays is written down, for the mini player to start again (what a favorite is written as).
+static void remember_station() {
+    Channel ch;
+    if (!find_current_channel(ch)) return;
+    std::ofstream out(last_station_path(), std::ios_base::trunc);
+    if (out.is_open()) out << favorite_key(ch) << std::endl;
+}
+
 // Save Station to favorites
 void save_favorite() {
     std::string home = getenv("HOME") ? getenv("HOME") : ".";
@@ -6776,6 +6796,8 @@ void save_favorite() {
 }
 
     
+static void play_favorite_line(const std::string& favUrl);
+
 void play_favorite() {
     std::string home = getenv("HOME") ? getenv("HOME") : ".";
     std::string path = home + "/config/settings/SuperMusicThingy/favorites.txt";
@@ -6786,8 +6808,11 @@ void play_favorite() {
 
     if (favs.empty()) return;
 
-    std::string favUrl = favs[rand() % favs.size()];
+    play_favorite_line(favs[rand() % favs.size()]);
+}
 
+// Plays a station written as a favorite is (SomaFM's playlist address, or another server's address, a tab and its name).
+static void play_favorite_line(const std::string& favUrl) {
     {
         Channel ext;
         if (favorite_from_line(favUrl, ext)) {
@@ -8783,7 +8808,6 @@ BLayoutBuilder::Group<>(fConfigGroup, B_VERTICAL, 0)
     	fEnableSpectrum->Hide();
 	}
 	if (!cfg.debugEnable) {
-		fChkSysTray->Hide();
 		fEnableladspa->Hide();	
 	}
     if (!hasMesaDriver) {
@@ -11156,6 +11180,7 @@ void SuperMusicWindow::MessageReceived(BMessage* message)
             break;
 
         case hsmt_desk::kAsk: {
+            gLastDeskAsk = system_time();
             int idle = 1, paused = 0;
             if (mpv) {
                 mpv_get_property(mpv, "idle-active", MPV_FORMAT_FLAG, &idle);
@@ -11260,6 +11285,19 @@ void SuperMusicWindow::MessageReceived(BMessage* message)
     		break;
 		}  
 		
+		case MSG_PLAY_LAST: {
+			// the station played last, else a favorite, else the shuffle
+			if (!mpv) break;
+			std::ifstream in(last_station_path());
+			std::string line;
+			if (in.is_open() && std::getline(in, line) && !line.empty()) {
+				play_favorite_line(line);
+			} else {
+				play_favorite();
+			}
+			break;
+		}
+
 		case MSG_PLAY: { 
 			if (!mpv) {
 				if (cfg.debugEnable) printf("[DEBUG] Fatal: mpv handle is null.\n");
@@ -11770,6 +11808,12 @@ class SuperMusicApp : public BApplication {
 public:
     SuperMusicApp() : BApplication("application/x-vnd.HaikuSuperMusicThingy") {}
 	virtual void MessageReceived(BMessage* message);
+	virtual void ArgvReceived(int32 argc, char** argv) {
+		for (int32 i = 1; i < argc; i++) {
+			if (strcmp(argv[i], "--background") == 0) gStartHidden = true;
+			else if (strcmp(argv[i], "--play") == 0) gStartPlay = true;
+		}
+	}
 	virtual void ReadyToRun() {
     	load_config();
     	
@@ -11797,6 +11841,8 @@ public:
 
     	DeskDragHandle::RegisterAddOn();   // for a mini player that is already on the desktop
     	gGuiWindow = new SuperMusicWindow();      
+    	if (gStartHidden)
+    		gGuiWindow->Hide();	// (it runs hidden: Hide before the first Show)
     	gGuiWindow->Show();
     
     	// Clean re-binding loop if sysTray option is checked
@@ -11813,7 +11859,13 @@ public:
         	B_NORMAL_PRIORITY, gGuiWindow);
     	resume_thread(mpvThread);
     
-    	if (cfg.autoShuffle) {
+    	if (gStartPlay) {
+    		// the last station (SomaFM's list must be there first), or a favorite
+    		std::thread([]() {
+    			for (int i = 0; i < 40 && channels.empty(); i++) snooze(250000);
+    			if (gGuiWindow) gGuiWindow->PostMessage(MSG_PLAY_LAST);
+    		}).detach();
+    	} else if (cfg.autoShuffle) {
         	gGuiWindow->PostMessage(MSG_SHUFFLE);
     	}
 }
@@ -11904,6 +11956,7 @@ int32 mpv_loop_thread(void* data) {
 
         // --- INTERCEPT FILE_LOADED (THE BUFFER COMPLETED METER) ---
         if (event->event_id == MPV_EVENT_FILE_LOADED) {
+            remember_station();
             // Stream audio bytes are entering hardware! Turn on the non-blocking fade engine.
             mpv_get_property(mpv, "volume", MPV_FORMAT_DOUBLE, &fade_start_vol);
             fade_target_vol = user_base_volume; // Target whatever slider setting user has
@@ -12027,6 +12080,13 @@ bool SuperMusicWindow::QuitRequested() {
     if (cfg.sysTray) {
         UpdateTrayState(true);
         return false; 
+    }
+
+    // A mini player on the desktop: closing the window only hides it, and the music goes on. It is quit from the mini
+    // player's menu (or the tray's, or the Deskbar's).
+    if (DeskPlayerPresent()) {
+        Hide();
+        return false;
     }
 
     fIsQuitting = true; 
@@ -12363,6 +12423,7 @@ extern "C" _EXPORT BArchivable* instantiate_tray_icon(BMessage* data) {
 void SuperMusicApp::MessageReceived(BMessage* message) { 
     switch (message->what) {
         case hsmt_desk::kAsk:
+            gLastDeskAsk = system_time();
             if (gGuiWindow != nullptr)
                 BMessenger(gGuiWindow).SendMessage(message, message->ReturnAddress(), 0);
             break;
@@ -12372,6 +12433,15 @@ void SuperMusicApp::MessageReceived(BMessage* message) {
             if (gGuiWindow != nullptr)
                 gGuiWindow->PostMessage(message);
             break;
+        case B_SILENT_RELAUNCH: {
+            // started again (from the menu, a launcher) while it runs without a window: the window comes up
+            if (gGuiWindow != nullptr) {
+                BMessage show(MSG_ACTIVATE_APP);
+                show.AddString("target_tab", "radio");
+                gGuiWindow->PostMessage(&show);
+            }
+            break;
+        }
         case MSG_NOW_PLAYING_ASK: {
             BWindow* win = WindowAt(0);
             if (win) {
